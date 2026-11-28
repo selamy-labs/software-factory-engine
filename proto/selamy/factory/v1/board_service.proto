@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "BoardServiceProto";
+option java_package = "dev.selamy.factory.v1";
+
+// BoardService exposes the Core-owned read-only operating projection.
+service BoardService {
+  // InspectBoard retrieves the current projection without dispatching work.
+  rpc InspectBoard(InspectBoardRequest) returns (InspectBoardResponse) {
+    option (google.api.http) = {
+      post: "/v1/boards:inspectBoard"
+      body: "*"
+    };
+  }
+}
+
+// InspectBoardRequest requests the singleton local operating board.
+message InspectBoardRequest {}
+
+// InspectBoardResponse carries the safe presentation projection.
+message InspectBoardResponse {
+  // Current Core-owned view, with explicit stale/unavailable observations.
+  BoardView view = 1;
+}
+
+// BoardView contains presentation data, never credentials or private configuration.
+message BoardView {
+  // Explicit operating mode description; unknown control is paused.
+  string mode = 1;
+  // Bounded browser refresh interval.
+  google.protobuf.Duration refresh_interval = 2;
+  // Independently reported source freshness and failures.
+  repeated BoardSource sources = 3;
+  // Core-computed columns in display order.
+  repeated BoardColumn columns = 4;
+  // Sanitized persistence failure, empty on success.
+  string error = 5;
+}
+
+// BoardSource describes one source's evidence freshness.
+message BoardSource {
+  // Configured repository or worker source display label.
+  string repository = 1;
+  // Sanitized freshness or unavailability description.
+  string status = 2;
+}
+
+// BoardColumn groups Core-classified cards.
+message BoardColumn {
+  // Column display title.
+  string title = 1;
+  // Observed work assigned to this column by Core.
+  repeated BoardCard cards = 2;
+}
+
+// BoardCard is an escaped-by-the-client display record with an approved link.
+message BoardCard {
+  // Stable repository-scoped display identity.
+  string key = 1;
+  // Untrusted source text displayed only as text.
+  string title = 2;
+  // Approved HTTPS evidence URL, or empty when unsafe.
+  string url = 3;
+  // Core-computed work and freshness description.
+  string status = 4;
+  // Worker assignment description, including stale heartbeat when applicable.
+  string worker_status = 5;
+}

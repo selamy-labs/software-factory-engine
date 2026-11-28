@@ -1,0 +1,4 @@
+# The Cloud Build example keeps Bazel output under /workspace so later steps
+# can read the generated push programs. Bazel requires its repository contents
+# cache outside the checkout, so disable that cache for this example only.
+common --repo_contents_cache=

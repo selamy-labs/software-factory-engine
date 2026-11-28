@@ -1,0 +1,43 @@
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+
+# Export the synthetic job profile and policies as test runfiles.
+exports_files([
+    "README.md",
+    "model-keys.json",
+    "standard-v1.json",
+    "tenants/example-partner.json",
+    "tenants/README.md",
+    "tenants/example-org.json",
+])
+
+# Every tenant policy, by glob so that a new file needs no edit and an empty
+# directory fails the build.
+pkg_files(
+    name = "tenant_files",
+    srcs = glob(
+        ["tenants/*.json"],
+        allow_empty = False,
+    ),
+    attributes = pkg_attributes(mode = "0444"),
+    prefix = "/infra/profiles/tenants",
+    strip_prefix = strip_prefix.files_only(),
+)
+
+pkg_tar(
+    name = "tenants_layer",
+    srcs = [":tenant_files"],
+    extension = "tar.gz",
+    visibility = ["//infra/image:__pkg__"],
+)
+
+pkg_tar(
+    name = "job_profile_layer",
+    extension = "tar.gz",
+    files = {
+        "model-keys.json": "/infra/profiles/model-keys.json",
+        "standard-v1.json": "/infra/profiles/standard-v1.json",
+    },
+    mode = "0444",
+    visibility = ["//infra/image:__pkg__"],
+)

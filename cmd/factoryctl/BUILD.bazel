@@ -1,0 +1,84 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "factoryctl_lib",
+    srcs = [
+        "main.go",
+        "park.go",
+        "reader.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/cmd/factoryctl",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//cli",
+        "//internal/credentials",
+        "//internal/fixture",
+        "//internal/gcp",
+        "//internal/github",
+        "//internal/intake",
+        "//internal/protocol",
+        "//internal/publisher",
+        "//internal/runner",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//transport",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+# The operator CLI (contracts/intake.md, *Who calls it*); run from a
+# checkout on the jump box: `bazelisk run //cmd/factoryctl -- admit ...`.
+go_binary(
+    name = "factoryctl",
+    embed = [":factoryctl_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# run over the store and GitHub fakes; readerFactory (the reader App over
+# a key file or Secret Manager with Application Default Credentials)
+# against a local stand-in for Google OAuth, Secret Manager and GitHub.
+go_test(
+    name = "factoryctl_test",
+    srcs = [
+        "dryrun_test.go",
+        "main_test.go",
+        "park_test.go",
+        "reader_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    data = [
+        "//:.github/ISSUE_TEMPLATE/factory-task.yml",
+        "//:specs/002-single-worker-batch-pilot/fixture-task.md",
+        "//:specs/002-single-worker-batch-pilot/spec.md",
+        "//infra/profiles:model-keys.json",
+        "//infra/profiles:tenants/example-partner.json",
+        "//infra/profiles:tenants/example-org.json",
+    ],
+    embed = [":factoryctl_lib"],
+    deps = [
+        "//internal/github",
+        "//internal/intake",
+        "//internal/review",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_api//option",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

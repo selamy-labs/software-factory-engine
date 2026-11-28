@@ -1,0 +1,4 @@
+exports_files([
+    "LICENSE.bff-template",
+    "PROVENANCE.md",
+])

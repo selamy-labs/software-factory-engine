@@ -1,0 +1,58 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "batch",
+    srcs = [
+        "batch.go",
+        "fake.go",
+        "gcp.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/batch",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_batch//apiv1",
+        "@com_google_cloud_go_batch//apiv1/batchpb",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/durationpb",
+    ],
+)
+
+# The contract suite runs against the Fake; the GCP adapter is exercised
+# over a scripted stand-in for the client, and against the real API only
+# when FACTORY_BATCH_TEST_PROJECT is set (never in CI: no credential).
+go_test(
+    name = "batch_test",
+    srcs = [
+        "contract_test.go",
+        "export_test.go",
+        "fake_test.go",
+        "gcp_contract_test.go",
+        "gcp_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    embed = [":batch"],
+    deps = [
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_batch//apiv1",
+        "@com_google_cloud_go_batch//apiv1/batchpb",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

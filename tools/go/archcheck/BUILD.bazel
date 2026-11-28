@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "analyzer",
+    srcs = ["analyzer.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/go/archcheck",
+    tags = ["no-nogo"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@@gazelle++go_deps+org_golang_x_tools//go/analysis:go_default_library",
+    ],
+)
+
+go_test(
+    name = "archcheck_test",
+    srcs = ["analyzer_test.go"],
+    tags = ["no-nogo"],
+    deps = [
+        ":analyzer",
+        "@@gazelle++go_deps+org_golang_x_tools//go/analysis:go_default_library",
+        "@@gazelle++go_deps+org_golang_x_tools//go/analysis/analysistest:go_default_library",
+    ],
+)

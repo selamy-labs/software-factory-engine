@@ -1,0 +1,31 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "protocol",
+    srcs = ["protocol.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/protocol",
+    visibility = ["//:__subpackages__"],
+    deps = ["//proto/selamy/factory/v1:factory_go_proto"],
+)
+
+go_test(
+    name = "protocol_test",
+    srcs = ["protocol_test.go"],
+    args = ["-rapid.seed=336"],
+    deps = [
+        ":protocol",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

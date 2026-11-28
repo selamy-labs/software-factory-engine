@@ -1,0 +1,62 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "intake",
+    srcs = [
+        "form.go",
+        "intake.go",
+        "keyed.go",
+        "redact.go",
+        "write.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/intake",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/fixture",
+        "//internal/github",
+        "//internal/runner",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//text",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+# intake_test.go exercises the exported API against the GitHub and store
+# fakes; form_test.go covers the Markdown parser and redaction from inside
+# the package.
+go_test(
+    name = "intake_test",
+    srcs = [
+        "form_submitted_test.go",
+        "form_test.go",
+        "intake_test.go",
+        "keyed_internal_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    data = ["//:.github/ISSUE_TEMPLATE/factory-task.yml"],
+    embed = [":intake"],
+    deps = [
+        "//internal/github",
+        "//internal/runner",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

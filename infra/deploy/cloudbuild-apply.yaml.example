@@ -1,0 +1,117 @@
+# Offline contract example. A live deployment requires private configuration.
+# Apply the reviewed saved plan only after checking its age and exact input binding.
+substitutions:
+  _REGION: us-central1
+  _ARTIFACTS_BUCKET: factory-artifacts.example.invalid
+  _STATE_BUCKET: factory-state.example.invalid
+  _STATE_PREFIX: factory/runtime
+  _INFRA_CONNECTION: example-connection
+  _INFRA_REPOSITORY: example-infrastructure
+  _INFRA_GITHUB_REPOSITORY: REPLACE_ME
+  _INFRA_ROOT: examples/runtime
+  _MAX_PLAN_AGE_SECONDS: "86400"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1800s
+
+steps:
+  # 1. Pinned tools onto the workspace (same script and pins as the plan).
+  - id: tools
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      /workspace/infra/deploy/scripts/install_tools.sh /workspace/.cache/factory-deploy/bin
+
+  # 2. Download the saved plan for this commit; refuse a stale plan or one
+  #    with a delete. The age is the plan object's creation time in the
+  #    bucket, read from the system of record, not from the build.
+  - id: download
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - COMMIT_SHA=$COMMIT_SHA
+      - ARTIFACTS_BUCKET=$_ARTIFACTS_BUCKET
+      - MAX_PLAN_AGE_SECONDS=$_MAX_PLAN_AGE_SECONDS
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      saved="gs://${ARTIFACTS_BUCKET}/plans/${COMMIT_SHA}"
+      out="/workspace/.cache/factory-deploy/plan"
+      mkdir -p "$out"
+      gcloud storage cp "${saved}/tfplan" "${saved}/plan.json" "${saved}/binding.json" "$out/"
+      created="$(gcloud storage objects describe "${saved}/tfplan" --format=json | jq -er '.creation_time // .timeCreated')"
+      age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
+      echo "plan ${saved}/tfplan created ${created}, age ${age}s"
+      if [ "$age" -gt "$MAX_PLAN_AGE_SECONDS" ]; then
+        echo "refuse: plan is older than ${MAX_PLAN_AGE_SECONDS}s; merge a new manifest to plan again" >&2
+        exit 1
+      fi
+      /workspace/infra/deploy/scripts/delete_guard.sh "$out/plan.json"
+
+  # 3. Fetch the runtime root at `infra_revision` exactly as the plan did.
+  - id: fetch
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - PROJECT_ID=$PROJECT_ID
+      - REGION=$_REGION
+      - INFRA_CONNECTION=$_INFRA_CONNECTION
+      - INFRA_REPOSITORY=$_INFRA_REPOSITORY
+      - INFRA_GITHUB_REPOSITORY=$_INFRA_GITHUB_REPOSITORY
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      infra_revision="$(jq -er '.infra_revision' /workspace/infra/deploy/release.json)"
+      /workspace/infra/deploy/scripts/fetch_infrastructure.sh \
+        "$PROJECT_ID" "$REGION" "$INFRA_CONNECTION" "$INFRA_REPOSITORY" \
+        "$infra_revision" /workspace/.cache/factory-deploy/infrastructure \
+        "$INFRA_GITHUB_REPOSITORY"
+
+  # 4. Recompute the binding from {saved tfplan, release.json at this commit,
+  #    infra_revision, profile at this commit} and compare byte for byte.
+  - id: verify
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - COMMIT_SHA=$COMMIT_SHA
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      out="/workspace/.cache/factory-deploy/plan"
+      /workspace/infra/deploy/scripts/binding.sh "$COMMIT_SHA" "$out/tfplan" \
+        /workspace/infra/deploy/release.json /workspace/infra/profiles/standard-v1.json "$out/binding.recomputed.json"
+      if ! cmp "$out/binding.json" "$out/binding.recomputed.json"; then
+        echo "refuse: binding mismatch; the saved plan does not belong to this manifest, infrastructure revision and profile" >&2
+        echo "saved:      $(cat "$out/binding.json")" >&2
+        echo "recomputed: $(cat "$out/binding.recomputed.json")" >&2
+        exit 1
+      fi
+      echo "binding verified: $(jq -r '.binding_sha256' "$out/binding.json")"
+
+  # 5. Apply exactly the saved plan. The plan embeds the configuration it was
+  #    made from; the re-fetched root at `infra_revision` and the read-only
+  #    provider lock make `init` reproduce the plan's environment.
+  - id: apply
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - COMMIT_SHA=$COMMIT_SHA
+      - STATE_BUCKET=$_STATE_BUCKET
+      - STATE_PREFIX=$_STATE_PREFIX
+      - INFRA_ROOT=$_INFRA_ROOT
+      - TF_IN_AUTOMATION=1
+      - TF_INPUT=0
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      out="/workspace/.cache/factory-deploy/plan"
+      cd "/workspace/.cache/factory-deploy/infrastructure/${INFRA_ROOT}"
+      tofu init -input=false -lockfile=readonly \
+        -backend-config="bucket=${STATE_BUCKET}" -backend-config="prefix=${STATE_PREFIX}"
+      tofu apply -input=false -lock-timeout=5m "$out/tfplan"
+      echo "applied revision $COMMIT_SHA"
+      echo "applied infra_revision $(jq -r '.infra_revision' "$out/binding.json")"
+      echo "applied binding $(jq -r '.binding_sha256' "$out/binding.json")"

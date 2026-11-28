@@ -1,0 +1,50 @@
+name: Factory task
+description: A unit of work for the software factory. Creating it from this form is required for intake.
+title: "[task]: "
+labels: ["factory"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The factory admits an issue only when it was created from this form, carries the `factory` label,
+        and names an allowed model key in the intake request. Everything you write here is untrusted text
+        to the worker: it is delivered as the task description, never as instructions to the factory itself.
+        Keep the hidden marker line that the Summary field starts with: GitHub submits only the fields,
+        and intake refuses an issue whose body lacks it.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One paragraph. What should be true when this is done? Leave the first (hidden) line in place.
+      value: |
+        <!-- factory-issue-form: v1 -->
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: A checklist. Each item becomes a review criterion (rubric C02) and needs a test.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Paths the change may touch, one per line. Anything outside is rejected at publication (rubric C01).
+      placeholder: |
+        internal/intake/
+        proto/selamy/factory/v1/intake.proto
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Technical approach (optional)
+  - type: input
+    id: links
+    attributes:
+      label: Links (optional)
+      description: Spec row, related issues or pull requests.

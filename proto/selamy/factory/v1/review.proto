@@ -1,0 +1,275 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "ReviewProto";
+option java_package = "dev.selamy.factory.v1";
+
+// One finding, as written by the critic.
+message Finding {
+  // Finding ID, `R{round}-{nn}`.
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^R[0-9]+-[0-9]{2}$"
+  ];
+
+  // ID of the rubric criterion violated. A finding without a valid criterion
+  // makes the manifest invalid.
+  string criterion = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^C[0-9]{2}$"
+  ];
+
+  // Severity.
+  Severity severity = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+
+  // Class.
+  FindingClass finding_class = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+
+  // Repository path the finding refers to.
+  string path = 5 [(google.api.field_behavior) = REQUIRED];
+
+  // Line in `path`, 1-based; 0 when the finding is file-wide.
+  int32 line = 6 [(buf.validate.field).int32.gte = 0];
+
+  // One-sentence summary.
+  string summary = 7 [(google.api.field_behavior) = REQUIRED];
+
+  // The smallest change that resolves the finding.
+  string minimal_fix = 8 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// The critic's output for one round. Written by the critic attempt and
+// validated by the controller before it becomes a receipt.
+message ReviewManifest {
+  // Item resource name.
+  string item = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // Epoch of the review attempt.
+  int64 epoch = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // The commit reviewed; must equal the job request.
+  string reviewed_sha = 3 [(google.api.field_behavior) = REQUIRED];
+
+  // The base commit the diff was computed from; must equal the job request.
+  string base_sha = 4 [(google.api.field_behavior) = REQUIRED];
+
+  // Review round, starting at 1.
+  int32 round = 5 [(buf.validate.field).int32.gte = 1];
+
+  // SHA-256 of the rubric file passed to the critic, lower-case hex.
+  string rubric_sha256 = 6 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+
+  // Verdict; the controller rejects a manifest whose verdict disagrees with
+  // the number of BLOCKER findings (contracts/review.md).
+  Verdict verdict = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum.defined_only = true
+  ];
+
+  // Findings. Round 1 is exhaustive.
+  repeated Finding findings = 8;
+}
+
+// A finding together with the controller's decision.
+message TriagedFinding {
+  // The finding, verbatim.
+  Finding finding = 1 [(google.api.field_behavior) = IMMUTABLE];
+
+  // SHA-256 over (criterion, class, path), computed by the controller so a
+  // re-raised finding is recognised however it is worded.
+  string fingerprint = 2 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+
+  // Disposition.
+  Disposition disposition = 3 [(google.api.field_behavior) = IMMUTABLE];
+}
+
+// The durable, create-once record of one review round. Valid only for its
+// `reviewed_sha`; any change to the branch head makes it irrelevant to
+// readiness. The receipt is never modified after creation.
+message ReviewReceipt {
+  option (google.api.resource) = {
+    type: "factory.selamy.dev/ReviewReceipt"
+    pattern: "items/{item}/reviewReceipts/{review_receipt}"
+    singular: "reviewReceipt"
+    plural: "reviewReceipts"
+  };
+
+  // Resource name, `items/{item}/reviewReceipts/{review_receipt}`.
+  string name = 1 [(google.api.field_behavior) = IDENTIFIER];
+
+  // Epoch of the review attempt.
+  int64 epoch = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The reviewed commit.
+  string reviewed_sha = 3 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The base commit.
+  string base_sha = 4 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Review round.
+  int32 round = 5 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Verdict as written by the critic.
+  Verdict verdict = 6 [(google.api.field_behavior) = IMMUTABLE];
+
+  // SHA-256 of the rubric used.
+  string rubric_sha256 = 7 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Route the critic used; `none` for the scripted fixture critic.
+  string critic_route = 8 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Findings with their dispositions.
+  repeated TriagedFinding findings = 9 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The protected CI run on `reviewed_sha` and its conclusion.
+  CiResult ci_result = 10 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Object name, generation and SHA-256 of the manifest the receipt was made
+  // from.
+  ObjectRef manifest = 11 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Creation time.
+  google.protobuf.Timestamp create_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// A CI run bound to an exact commit.
+message CiResult {
+  // Conclusion of a CI run.
+  enum Conclusion {
+    // Not set; the run has not concluded.
+    CONCLUSION_UNSPECIFIED = 0;
+
+    // Success.
+    CONCLUSION_SUCCESS = 1;
+
+    // Failure.
+    CONCLUSION_FAILURE = 2;
+
+    // Cancelled, timed out, or skipped.
+    CONCLUSION_OTHER = 3;
+  }
+
+  // The check-run ID.
+  int64 check_run_id = 1 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The commit the run was for.
+  string head_sha = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Conclusion.
+  Conclusion conclusion = 3 [(google.api.field_behavior) = IMMUTABLE];
+}
+
+// A pinned reference to a Cloud Storage object.
+message ObjectRef {
+  // Object name within the artifacts bucket.
+  string object = 1 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Object generation.
+  int64 generation = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // SHA-256 of the object content, lower-case hex.
+  string sha256 = 3 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+}
+
+// Severity of a review finding.
+enum Severity {
+  // Not set.
+  SEVERITY_UNSPECIFIED = 0;
+
+  // Must be addressed before the PR can be marked ready.
+  SEVERITY_BLOCKER = 1;
+
+  // Should be fixed; deferred to the ledger.
+  SEVERITY_SHOULD_FIX = 2;
+
+  // Cosmetic; deferred to the ledger.
+  SEVERITY_NIT = 3;
+}
+
+// Class of a review finding. CRASH, SECURITY, DATA_CORRUPTION and ACCEPTANCE
+// are the critical classes: they are never auto-closed by an earlier decline
+// and are accepted even after the remediation-round cap.
+enum FindingClass {
+  // Not set.
+  FINDING_CLASS_UNSPECIFIED = 0;
+
+  // The change can crash.
+  FINDING_CLASS_CRASH = 1;
+
+  // The change weakens security.
+  FINDING_CLASS_SECURITY = 2;
+
+  // The change can corrupt data.
+  FINDING_CLASS_DATA_CORRUPTION = 3;
+
+  // The change does not meet the issue's acceptance criteria.
+  FINDING_CLASS_ACCEPTANCE = 4;
+
+  // The change is wrong in another way.
+  FINDING_CLASS_CORRECTNESS = 5;
+
+  // The change is hard to maintain.
+  FINDING_CLASS_MAINTAINABILITY = 6;
+
+  // Style only.
+  FINDING_CLASS_STYLE = 7;
+}
+
+// Verdict of a review round.
+enum Verdict {
+  // Not set.
+  VERDICT_UNSPECIFIED = 0;
+
+  // Zero blockers.
+  VERDICT_SHIP = 1;
+
+  // One or more blockers.
+  VERDICT_REVISE = 2;
+}
+
+// What the controller decided to do with a finding.
+enum Disposition {
+  // Not set.
+  DISPOSITION_UNSPECIFIED = 0;
+
+  // The next work attempt must address it.
+  DISPOSITION_ACCEPT = 1;
+
+  // Recorded in the deferral ledger; no attempt.
+  DISPOSITION_DEFER = 2;
+
+  // The operator declined the same fingerprint earlier; no attempt.
+  DISPOSITION_CLOSED_DECLINED = 3;
+
+  // An accepted finding the next round no longer reports.
+  DISPOSITION_RESOLVED = 4;
+}

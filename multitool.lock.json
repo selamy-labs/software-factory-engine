@@ -1,0 +1,87 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bazel-contrib/rules_multitool/v1.11.1/lockfile.schema.json",
+  "shfmt": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64",
+        "sha256": "76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "shellcheck": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
+        "file": "shellcheck-v0.11.0/shellcheck",
+        "sha256": "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
+        "type": "tar.xz",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "actionlint": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+        "file": "actionlint",
+        "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "zizmor": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/zizmorcore/zizmor/releases/download/v1.31.1/zizmor-x86_64-unknown-linux-gnu.tar.gz",
+        "file": "zizmor",
+        "sha256": "d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "gitleaks": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+        "file": "gitleaks",
+        "sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "typos": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.51.1/typos-v1.51.1-x86_64-unknown-linux-musl.tar.gz",
+        "file": "typos",
+        "sha256": "93c301fd4120ff076e2cc2a6d6a61cab4a4bdb81899287c0938b452e56d1f454",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "prek": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/j178/prek/releases/download/v0.5.7/prek-x86_64-unknown-linux-musl.tar.gz",
+        "file": "prek-x86_64-unknown-linux-musl/prek",
+        "sha256": "25d6a0316125127aed3ad7010128884d7e7243c4ac06f084218b98dc20020ca9",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  }
+}

@@ -1,0 +1,61 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
+load("@npm//:vite/package_json.bzl", vite = "bin")
+load("//tools/proto:defs.bzl", "asset_directory")
+
+ts_config(
+    name = "app_tsconfig",
+    src = "tsconfig.json",
+    deps = ["//:tsconfig"],
+)
+
+ts_project(
+    name = "app",
+    srcs = [
+        "App.tsx",
+        "main.tsx",
+        "useBoard.ts",
+    ],
+    declaration = True,
+    source_map = True,
+    transpiler = "tsc",
+    tsconfig = ":app_tsconfig",
+    deps = [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@types/react",
+        "//:node_modules/@types/react-dom",
+        "//:node_modules/react",
+        "//:node_modules/react-dom",
+        "//proto/selamy/factory/v1:board_ts",
+        "//web/client",
+    ],
+)
+
+vite.vite(
+    name = "dist_build",
+    srcs = [
+        "public/THIRD_PARTY_LICENSES.txt",
+        "public/board.css",
+        "public/index.html",
+        "vite.config.mjs",
+        ":app",
+        "//:node_modules/react",
+        "//:node_modules/react-dom",
+        "//:node_modules/rollup-plugin-sourcemaps",
+    ],
+    args = [
+        "build",
+        "--config",
+        "vite.config.mjs",
+    ],
+    chdir = package_name(),
+    out_dirs = ["dist_build"],
+    # Internal exec-platform action; the public dist target always builds this.
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+asset_directory(
+    name = "dist",
+    src = ":dist_build",
+    visibility = ["//visibility:public"],
+)

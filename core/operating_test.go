@@ -1,0 +1,139 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/selamy-labs/software-factory-engine/internal/batch"
+	"github.com/selamy-labs/software-factory-engine/internal/store"
+	factoryv1 "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+func seedReleasedControl(t *testing.T, state store.Store) {
+	t.Helper()
+	data, err := proto.Marshal(&factoryv1.OperatingControl{Mode: factoryv1.OperatingControl_MODE_RELEASED, Reason: "synthetic test authorization"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Put(context.Background(), OperatingControlName, data, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPauseRejectsNewAdmissionAndPreservesInspection(t *testing.T) {
+	// Arrange
+	w := newIntegrationWorld(t)
+	ctx := context.Background()
+	if err := w.service.Pause(ctx, "test hold"); err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	_, err := w.service.SubmitJob(ctx, w.request)
+	inspection, inspectErr := w.service.InspectJob(ctx, &factoryv1.InspectJobRequest{Name: "items/job-1"})
+	// Assert
+	if status.Code(err) != codes.FailedPrecondition || status.Code(inspectErr) != codes.NotFound || inspection != nil {
+		t.Fatalf("submit=%v inspect=%v", err, inspectErr)
+	}
+	names, listErr := w.service.state.List(ctx, "items/")
+	if listErr != nil || len(names) != 0 {
+		t.Fatalf("admission mutated while paused: %v %v", names, listErr)
+	}
+}
+
+func TestMissingMalformedAndUnknownControlFailClosed(t *testing.T) {
+	// Arrange
+	cases := []struct {
+		name string
+		data []byte
+	}{{"missing", nil}, {"malformed", []byte{0xff}}, {"unspecified", []byte{}}, {"unknown", []byte{8, 99}}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := store.NewMemory()
+			s := &Service{state: state}
+			if tc.data != nil {
+				if _, err := state.Put(context.Background(), OperatingControlName, tc.data, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Act
+			err := s.requireReleased(context.Background())
+			// Assert
+			if !errors.Is(err, ErrPaused) {
+				t.Fatalf("control accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestPausePersistsAcrossCoreRestart(t *testing.T) {
+	// Arrange
+	root := privateTestDir(t)
+	s, err := OpenLocalService(root, 1<<20, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pause(context.Background(), "hold"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	restarted, err := OpenLocalService(root, 1<<20, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	held := restarted.requireReleased(context.Background())
+	// Assert
+	if !errors.Is(held, ErrPaused) {
+		t.Fatalf("restart released pause: %v", held)
+	}
+}
+
+func TestPausedReconcileDoesNotClaim(t *testing.T) {
+	// Arrange
+	w := newIntegrationWorld(t)
+	ctx := context.Background()
+	if err := w.service.Pause(ctx, "hold"); err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	err := w.service.reconcile(ctx)
+	names, listErr := w.service.state.List(ctx, "items/")
+	// Assert
+	if err != nil || listErr != nil || len(names) != 0 {
+		t.Fatalf("paused claim changed state: %v %v %v", err, listErr, names)
+	}
+}
+
+func TestPauseStillObservesAnExistingAttempt(t *testing.T) {
+	// Arrange
+	w := newIntegrationWorld(t)
+	ctx := context.Background()
+	response, err := w.service.SubmitJob(ctx, w.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := w.jobs.All()
+	if len(jobs) != 1 {
+		t.Fatal("expected one started fixture")
+	}
+	if err := w.service.Pause(ctx, "hold new work"); err != nil {
+		t.Fatal(err)
+	}
+	w.jobs.SetState(jobs[0], batch.StateFailed, "fixture stopped")
+	// Act
+	if err := w.service.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	item, err := w.service.InspectJob(ctx, &factoryv1.InspectJobRequest{Name: response.GetItem().GetName()})
+	// Assert
+	if err != nil || len(item.GetItem().GetAttempts()) != 1 || item.GetItem().GetAttempts()[0].GetOutcome() != factoryv1.Attempt_OUTCOME_INFRA_FAILURE {
+		t.Fatalf("observation lost under pause: %v %v", item, err)
+	}
+}

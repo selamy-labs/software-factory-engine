@@ -1,0 +1,251 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/selamy-labs/software-factory-engine/internal/store"
+	factoryv1 "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+type failedStore struct {
+	store.Store
+	read, write bool
+}
+
+func (s failedStore) Get(ctx context.Context, name string) ([]byte, int64, error) {
+	if s.read {
+		return nil, 0, errors.New("read unavailable")
+	}
+	return s.Store.Get(ctx, name)
+}
+func (s failedStore) Put(ctx context.Context, name string, data []byte, generation int64) (int64, error) {
+	if s.write {
+		return 0, errors.New("write unavailable")
+	}
+	return s.Store.Put(ctx, name, data, generation)
+}
+
+func TestSnapshotRefusesCorruptionAndUnavailableStore(t *testing.T) {
+	// Arrange
+	cfg := testConfig(t)
+	state := store.NewMemory()
+	ctx := context.Background()
+	if _, err := state.Put(ctx, snapshotName, []byte{0xff}, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	_, corrupt := New(ctx, cfg, state, &fakeAPI{})
+	_, unavailable := New(ctx, cfg, failedStore{Store: state, read: true}, &fakeAPI{})
+	_, missing := New(ctx, nil, state, &fakeAPI{})
+	cfg.ListenAddress = "0.0.0.0:8787"
+	_, invalid := New(ctx, cfg, state, &fakeAPI{})
+	// Assert
+	if corrupt == nil || unavailable == nil || missing == nil || invalid == nil {
+		t.Fatalf("corrupt=%v unavailable=%v missing=%v invalid=%v", corrupt, unavailable, missing, invalid)
+	}
+}
+
+func TestPersistenceFailureVisibleWithoutReplacingSnapshot(t *testing.T) {
+	// Arrange
+	cfg := testConfig(t)
+	b, err := New(context.Background(), cfg, failedStore{Store: store.NewMemory(), write: true}, fixtureAPI{now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	err = b.Refresh(context.Background(), time.Now())
+	view := b.Inspect(context.Background(), time.Now())
+	// Assert
+	if err == nil || !strings.Contains(view.GetError(), "Snapshot persistence unavailable") || b.snapshot.GetCollectionTime() != nil {
+		t.Fatal("failed persistence presented as current")
+	}
+}
+
+func TestModesAreReadFromDurableControl(t *testing.T) {
+	// Arrange
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"missing", nil, "PAUSED — control unavailable"},
+		{"malformed", []byte{0xff}, "PAUSED — control unavailable"},
+	} {
+		state := store.NewMemory()
+		b, err := New(context.Background(), testConfig(t), state, &fakeAPI{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.data != nil {
+			if _, err := state.Put(context.Background(), "operating/control", tc.data, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if text := b.mode(context.Background()); text != tc.want {
+			t.Fatalf("%s: mode=%q want=%q", tc.name, text, tc.want)
+		}
+	}
+	state := store.NewMemory()
+	b, err := New(context.Background(), testConfig(t), state, &fakeAPI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := []factoryv1.OperatingControl_Mode{factoryv1.OperatingControl_MODE_PAUSED, factoryv1.OperatingControl_MODE_RELEASED, factoryv1.OperatingControl_MODE_UNSPECIFIED}
+	var generation int64
+	for _, mode := range modes {
+		data, err := proto.Marshal(&factoryv1.OperatingControl{Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation, err = state.Put(context.Background(), "operating/control", data, generation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Act
+		text := b.mode(context.Background())
+		// Assert
+		if (mode == factoryv1.OperatingControl_MODE_RELEASED) != strings.HasPrefix(text, "RELEASED") {
+			t.Fatalf("mode=%v text=%q", mode, text)
+		}
+	}
+}
+
+func TestObserverCancellation(t *testing.T) {
+	b, err := New(context.Background(), testConfig(t), store.NewMemory(), fixtureAPI{now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() { b.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("observer did not stop")
+	}
+}
+
+func TestProjectionFreshnessWorkersAndSyntheticCapture(t *testing.T) {
+	// Arrange
+	now := time.Now()
+	cfg := testConfig(t)
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	item := &factoryv1.BoardItem{Key: "pull/2", Title: "Synthetic PR", Url: "https://github.com/fictional/project/pull/2", IssueNumber: 1, PullRequestNumber: 2, Status: "Required checks pending"}
+	source := &factoryv1.RepositoryObservation{Repository: "fictional/project", ObservationTime: timestamppb.New(now.Add(-time.Hour)), Items: []*factoryv1.BoardItem{item}}
+	snapshot := &factoryv1.BoardSnapshot{Repositories: []*factoryv1.RepositoryObservation{source}, Workers: &factoryv1.WorkerObservations{Workers: []*factoryv1.WorkerObservation{{WorkerId: "synthetic-worker", Repository: "fictional/project", IssueNumber: 1, HeartbeatTime: timestamppb.New(now.Add(-time.Hour)), Status: "testing"}}}}
+	// Act
+	page := project(cfg, snapshot, now)
+	// Assert
+	if len(page.Columns[2].Cards) != 1 || !strings.Contains(page.Columns[2].Cards[0].Status, "STALE") || !strings.Contains(page.Columns[2].Cards[0].Worker, "stale") {
+		t.Fatalf("projection=%v", page)
+	}
+
+}
+
+func TestWorkerProjectionAndLinkValidation(t *testing.T) {
+	// Arrange
+	now := time.Now()
+	snapshot := &factoryv1.BoardSnapshot{Workers: &factoryv1.WorkerObservations{Workers: []*factoryv1.WorkerObservation{{WorkerId: "worker", Repository: "fictional/project", IssueNumber: 1, HeartbeatTime: timestamppb.New(now), Status: "running"}}}}
+	// Act
+	worker := assignedWorker(snapshot, "fictional/project", 1, now, time.Minute)
+	absent := assignedWorker(snapshot, "fictional/project", 2, now, time.Minute)
+	links := []string{"javascript:evil", "https://evil.invalid/fictional/project/issues/1", "https://user@github.com/fictional/project/issues/1", "https://github.com/other/project/issues/1", "https://github.com/fictional/project/issues/1?secret=x"}
+	// Assert
+	if worker != "worker: running" || absent != "" {
+		t.Fatalf("worker=%q absent=%q", worker, absent)
+	}
+	for _, link := range links {
+		if safeLink(link, "fictional/project") != "" {
+			t.Fatalf("unapproved link accepted %q", link)
+		}
+	}
+}
+
+func TestCardKeysAreUniqueAcrossRepositories(t *testing.T) {
+	// Arrange
+	now := time.Now()
+	cfg := testConfig(t)
+	cfg.Repositories = append(cfg.Repositories, &factoryv1.BoardRepository{Repository: "fictional/second", MainBranch: "main", RequiredChecks: []string{"test"}})
+	snapshot := &factoryv1.BoardSnapshot{}
+	for _, repo := range cfg.Repositories {
+		snapshot.Repositories = append(snapshot.Repositories, &factoryv1.RepositoryObservation{Repository: repo.GetRepository(), ObservationTime: timestamppb.New(now), Items: []*factoryv1.BoardItem{{Key: "issue/1", Title: "Synthetic"}}})
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Act
+	view := project(cfg, snapshot, now)
+	// Assert
+	cards := view.Columns[0].Cards
+	if len(cards) != 2 || cards[0].Key == cards[1].Key {
+		t.Fatalf("colliding keys: %v", cards)
+	}
+	if len(view.Sources) != 3 || view.Sources[0].GetRepository() != "fictional/project" || view.Sources[1].GetRepository() != "fictional/second" || view.Sources[2].GetRepository() != "Workers" {
+		t.Fatalf("missing distinct sources: %v", view.Sources)
+	}
+}
+
+func TestCrossRepoDuplicatesAndFutureTimestampsDoNotOverstateReadiness(t *testing.T) {
+	// Arrange
+	now := time.Now().UTC()
+	cfg := testConfig(t)
+	cfg.Repositories = append(cfg.Repositories,
+		&factoryv1.BoardRepository{Repository: "fictional/second", MainBranch: "main", RequiredChecks: []string{"test"}},
+		&factoryv1.BoardRepository{Repository: "fictional/unavailable", MainBranch: "main", RequiredChecks: []string{"test"}},
+	)
+	const sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+	future := timestamppb.New(now.Add(10 * time.Minute))
+	fresh := timestamppb.New(now.Add(-15 * time.Second))
+	snapshot := &factoryv1.BoardSnapshot{
+		Repositories: []*factoryv1.RepositoryObservation{
+			{
+				Repository:      "fictional/project",
+				ObservationTime: fresh,
+				Items:           []*factoryv1.BoardItem{{Key: "issue/1", Title: "Healthy", IssueNumber: 1, Status: "Queued"}},
+			},
+			{
+				Repository:      "fictional/second",
+				ObservationTime: future,
+				Items: []*factoryv1.BoardItem{
+					{Key: "issue/2", Title: "First future entry", IssueNumber: 2, Status: "Assigned"},
+					{Key: "issue/2", Title: "Duplicate key ignored", IssueNumber: 2, Status: "Duplicate"},
+					{Key: "pull/3", Title: "Future merge claim", PullRequestNumber: 3, Merged: true, MainBound: true, RequiredChecksSucceeded: true, MergeSha: sha, MainSha: sha, MergeTime: future, Status: "Review"},
+				},
+			},
+		},
+		Workers: &factoryv1.WorkerObservations{
+			Workers: []*factoryv1.WorkerObservation{
+				{WorkerId: "worker-future", Repository: "fictional/second", IssueNumber: 2, HeartbeatTime: future, Status: "running"},
+			},
+		},
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	view := project(cfg, snapshot, now)
+
+	// Assert
+	if len(view.Sources) != 3 ||
+		!strings.Contains(view.Sources[0].GetStatus(), "observed") ||
+		!strings.Contains(view.Sources[1].GetStatus(), "stale or invalid observation time") ||
+		!strings.Contains(view.Sources[2].GetStatus(), "unavailable — no observation") {
+		t.Fatalf("sources=%v", view.Sources)
+	}
+	if len(view.Columns[1].Cards) != 1 || !strings.Contains(view.Columns[1].Cards[0].Worker, "stale heartbeat") {
+		t.Fatalf("expected deduplicated stale worker card in Building, got %+v", view.Columns[1].Cards)
+	}
+	if len(view.Columns[2].Cards) != 1 || len(view.Columns[3].Cards) != 0 {
+		t.Fatalf("future merge should stay in Review / CI, got review=%+v done=%+v", view.Columns[2].Cards, view.Columns[3].Cards)
+	}
+}

@@ -1,0 +1,53 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "review",
+    srcs = [
+        "ids.go",
+        "receipt.go",
+        "review.go",
+        "rubric.go",
+        "triage.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/review",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/protocol",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+# The tests exercise the exported API only, against a rubric fixture with
+# the real table's rows (pinned by digest) and the store's Memory fake.
+go_test(
+    name = "review_test",
+    srcs = [
+        "ids_test.go",
+        "receipt_test.go",
+        "review_test.go",
+        "triage_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    deps = [
+        ":review",
+        "//internal/protocol",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

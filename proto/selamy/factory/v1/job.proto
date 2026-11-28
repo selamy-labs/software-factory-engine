@@ -1,0 +1,271 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "selamy/factory/v1/intake.proto";
+import "selamy/factory/v1/item.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "JobProto";
+option java_package = "dev.selamy.factory.v1";
+
+// What the controller hands to one Batch attempt. Rendered from the item and
+// a versioned job profile; it carries references only, never a secret.
+message JobRequest {
+  // Item resource name.
+  string item = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // Fencing epoch of this attempt.
+  int64 epoch = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // Kind of attempt.
+  Attempt.Kind kind = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+
+  // Repository `owner/name`.
+  string repository = 4 [(google.api.field_behavior) = REQUIRED];
+
+  // The commit to start from (work) or to review (review).
+  string parent_sha = 5 [(google.api.field_behavior) = REQUIRED];
+
+  // The base commit of the branch.
+  string base_sha = 6 [(google.api.field_behavior) = REQUIRED];
+
+  // The pinned specification, as admitted: `path` is its repository path
+  // and `sha256` the item's `spec_sha256`. The controller writes the bytes
+  // to the attempt object `object` (`attempts/{item}/{epoch}/task/spec.md`);
+  // the launcher fetches that object and never reads the spec from the
+  // clone of the target repository.
+  PinnedFile spec = 7 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+
+  // The review rubric, pinned; passed verbatim to the critic. Delivered like
+  // `spec`, as `attempts/{item}/{epoch}/task/rubric.md`. Review only.
+  PinnedFile rubric = 8 [(google.api.field_behavior) = OPTIONAL];
+
+  // Model route for the attempt. `none` selects the deterministic fixture
+  // worker or scripted critic, which spends nothing.
+  string model_route = 9 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^(none|openrouter)$"
+  ];
+
+  // Secret reference the controller minted a per-attempt child key from.
+  // The worker receives the child key through runtime injection only.
+  SecretReference model_key = 10 [(google.api.field_behavior) = OPTIONAL];
+
+  // Versioned execution profile (machine type, disk, bounds), by digest.
+  string profile_digest = 11 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"
+  ];
+
+  // Worker image, by digest.
+  string image_digest = 12 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^sha256:[0-9a-f]{64}$"
+  ];
+
+  // Maximum queue residence before the controller cancels.
+  google.protobuf.Duration queue_bound = 13 [(google.api.field_behavior) = REQUIRED];
+
+  // Maximum run duration (`maxRunDuration`).
+  google.protobuf.Duration run_bound = 14 [(google.api.field_behavior) = REQUIRED];
+
+  // Spend reserved for this attempt, in micro-USD.
+  int64 reserved_micros = 15 [(buf.validate.field).int64.gt = 0];
+
+  // Remote build cache for the worker's Bazel invocations (spec 003).
+  //
+  // Singular message, so it has presence. Absent: the launcher writes no
+  // remote-cache flags and every Bazel invocation in the attempt uses the
+  // local disk cache only; the core pilot (spec 002) never sets it. Present:
+  // the launcher renders the selected backend into the attempt's generated
+  // bazelrc. A present config whose `backend` is unset is invalid and the
+  // controller refuses to render the job (it is never silently ignored).
+  CacheConfig cache = 16 [(google.api.field_behavior) = OPTIONAL];
+
+  // Review round this attempt runs (contracts/review.md, *Critic protocol*).
+  // 0 for a work attempt; for a review attempt it is
+  // `item.remediation_rounds + 1` at the claim (1 for the first review),
+  // and the launcher stamps it as the manifest's `round`. A review request
+  // with round 0 is refused by the launcher.
+  int32 review_round = 17 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).int32.gte = 0
+  ];
+
+  // The issue body as admitted: the task description
+  // (contracts/intake.md). `path` is the admission object
+  // `items/{item}/issue.md`, `sha256` equals the item's `issue_body_sha256`,
+  // and `object` is `attempts/{item}/{epoch}/task/issue.md`.
+  PinnedFile issue = 18 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+
+  // What the tenant policy and the controller's release binding require of
+  // this attempt's output.
+  AttemptPolicy policy = 19 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+
+  // Optional W3C trace context for causal links only, never authority. Invalid
+  // or absent values are ignored by telemetry without refusing business work.
+  string trace_parent = 20 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// Content pinned by origin and hash, delivered to the worker as an
+// attempt-scoped object in the artifacts bucket.
+message PinnedFile {
+  // Where the content came from: a path relative to the factory
+  // repository root (spec, rubric) or a state-bucket object (issue).
+  string path = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // SHA-256 of the content, lower-case hex.
+  string sha256 = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+
+  // The artifacts-bucket object holding the content for this attempt,
+  // `attempts/{item}/{epoch}/task/{name}`; its signed GET URL is in
+  // credentials.json `task_urls`, keyed by the name relative to the
+  // attempt prefix. Empty only in a pin that is not delivered (the
+  // controller's own rubric binding).
+  string object = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// The output policy of one attempt, rendered by the controller from the
+// tenant policy (`infra/profiles/tenants/{owner}.json`) and its release
+// binding, so the worker never guesses it.
+message AttemptPolicy {
+  // The trailers the commit must carry, exactly, in this order: every key
+  // of the tenant's `commit_trailers` with the value the publisher
+  // verifies (`Factory-Item`, `Factory-Attempt`, `Co-Authored-By`).
+  repeated CommitTrailer commit_trailers = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The `provider/model` the agent runs on (OpenCode `--model`). Required
+  // for `model_route: openrouter`; empty for `none`.
+  string agent_model = 2 [(google.api.field_behavior) = OPTIONAL];
+
+  // The exact tenant author and committer identity (the tenant policy's
+  // `commit_author`). Optional on the wire for old records; new workers
+  // refuse execution when it is absent or malformed.
+  CommitIdentity commit_author = 3 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// The exact name and email a factory commit's author and committer carry,
+// independent of the Co-Authored-By trailer.
+message CommitIdentity {
+  // The name as serialized in the commit (no `<`, `>` or line breaks).
+  string display_name = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The email as serialized in the commit (no whitespace, `<` or `>`).
+  string email = 2 [(google.api.field_behavior) = REQUIRED];
+}
+
+// One `Key: value` commit trailer.
+message CommitTrailer {
+  // Trailer key, for example `Co-Authored-By`.
+  string key = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z][A-Za-z0-9-]*$"
+  ];
+
+  // Trailer value, verbatim.
+  string value = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.min_len = 1
+  ];
+}
+
+// Remote build-cache configuration for one attempt. Remote caching only,
+// never remote execution. The backend is a deliberate choice among supported
+// implementations; a variant is added only when the launcher supports it.
+message CacheConfig {
+  // Access mode. Agent workers are READ_ONLY so an agent-controlled change
+  // can never poison the shared action cache; WRITE belongs to explicitly
+  // trusted build paths only, and the controller refuses WRITE for any
+  // attempt with `model_route` other than `none`.
+  enum Mode {
+    // Not set; invalid.
+    MODE_UNSPECIFIED = 0;
+
+    // `--remote_upload_local_results=false`.
+    MODE_READ_ONLY = 1;
+
+    // Uploads allowed. Trusted build paths only.
+    MODE_WRITE = 2;
+  }
+
+  // What the attempt does when the cache is unreachable.
+  enum OutagePolicy {
+    // Not set; treated as FALL_BACK_LOCAL.
+    OUTAGE_POLICY_UNSPECIFIED = 0;
+
+    // `--remote_local_fallback`: continue locally within the same run and
+    // spend bounds. Authentication and authorisation errors are never
+    // retried locally; they fail the attempt as `infra_failure` and are
+    // surfaced to the operator.
+    OUTAGE_POLICY_FALL_BACK_LOCAL = 1;
+
+    // Fail the attempt. Used only to measure cache dependence.
+    OUTAGE_POLICY_FAIL = 2;
+  }
+
+  // Access mode.
+  Mode mode = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+
+  // Outage behaviour.
+  OutagePolicy outage_policy = 2 [(google.api.field_behavior) = OPTIONAL];
+
+  // The selected backend. Exactly one must be set.
+  oneof backend {
+    option (buf.validate.oneof).required = true;
+
+    // BuildBuddy remote cache.
+    BuildBuddyCache buildbuddy = 3;
+  }
+}
+
+// BuildBuddy remote cache (https://www.buildbuddy.io/docs/guide-auth/).
+// The API key is a `SecretReference`, injected at runtime by the launcher
+// through Bazel's credential helper; it never appears in the request object,
+// a bazelrc file, logs or receipts.
+message BuildBuddyCache {
+  // Name of an approved cache profile in the controller's versioned
+  // allowlist, for example `buildbuddy-software-factory-linux-amd64`. The
+  // profile fixes the endpoint, the `--remote_instance_name` (one per
+  // repository, so tenants never share a namespace) and the platform the
+  // toolchain was pinned for. An unknown profile is refused.
+  string profile = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[a-z0-9-]{1,63}$"
+  ];
+
+  // The API key, by reference. Resolved by the launcher at runtime; the
+  // worker process never sees the parent secret.
+  SecretReference api_key = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}

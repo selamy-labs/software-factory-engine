@@ -1,0 +1,14 @@
+{
+  "allowed": [
+    {
+      "secret": "projects/example-factory/secrets/example-model-parent",
+      "tenant": "example-org",
+      "label": "Synthetic model billing reference"
+    },
+    {
+      "secret": "projects/example-factory/secrets/example-model-parent",
+      "tenant": "example-partner",
+      "label": "Synthetic model billing reference"
+    }
+  ]
+}

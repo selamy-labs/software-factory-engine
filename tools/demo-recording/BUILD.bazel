@@ -1,0 +1,61 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files([
+    "cli.py",
+    "editorial.py",
+    "export_board.py",
+    "feature_map.py",
+    "gaps.py",
+    "hosted.py",
+    "verify.py",
+])
+
+sh_test(
+    name = "cli_test",
+    size = "small",
+    srcs = ["cli_test.sh"],
+    data = [
+        "cli.py",
+        "test_cli.py",
+        "verify.py",
+    ],
+)
+
+sh_test(
+    name = "gaps_test",
+    size = "small",
+    srcs = ["gaps_test.sh"],
+    data = [
+        "cli.py",
+        "gaps.py",
+        "test_gaps.py",
+        "verify.py",
+    ],
+)
+
+sh_test(
+    name = "hosted_test",
+    size = "small",
+    srcs = ["hosted_test.sh"],
+    data = [
+        "hosted.py",
+        "test_hosted.py",
+        "verify.py",
+    ],
+)
+
+sh_test(
+    name = "verify_test",
+    size = "medium",
+    srcs = ["verify_test.sh"],
+    data = [
+        "editorial.py",
+        "feature_map.py",
+        "test_verify.py",
+        "verify.py",
+        "//tools/demo-recording/media",
+    ],
+    env = {
+        "MEDIA_TOOL": "$(rootpath //tools/demo-recording/media)",
+    },
+)

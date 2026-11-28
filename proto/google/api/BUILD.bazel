@@ -1,0 +1,37 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@npm//:@bufbuild/protoc-gen-es/package_json.bzl", protoc_gen_es = "bin")
+load("//tools/proto:defs.bzl", "factory_generate")
+
+protoc_gen_es.protoc_gen_es_binary(name = "protoc_gen_es")
+
+factory_generate(
+    name = "annotations_ts_gen",
+    outs = [
+        "annotations_pb.ts",
+        "http_pb.ts",
+    ],
+    generated_paths = [
+        "google/api/annotations_pb.ts",
+        "google/api/http_pb.ts",
+    ],
+    opts = [
+        "import_extension=js",
+        "target=ts",
+    ],
+    plugin = ":protoc_gen_es",
+    proto = "//proto/selamy/factory/v1:factory_proto",
+    schemas = [
+        "google/api/annotations.proto",
+        "google/api/http.proto",
+    ],
+)
+
+ts_project(
+    name = "annotations_ts",
+    srcs = [":annotations_ts_gen"],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = "//:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = ["//:node_modules/@bufbuild/protobuf"],
+)

@@ -1,0 +1,360 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "selamy/factory/v1/intake.proto";
+import "selamy/factory/v1/review.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "ItemProto";
+option java_package = "dev.selamy.factory.v1";
+
+// One admitted unit of work: an issue on a repository, from admission to a
+// merged or parked pull request.
+//
+// The item record is the single durable truth about the item. It is stored
+// as one object in Cloud Storage and changed only by compare-and-swap on the
+// object generation, so two controller passes can never both win. Every
+// attempt carries the item's `epoch`; writes from an older epoch are refused.
+message Item {
+  option (google.api.resource) = {
+    type: "factory.selamy.dev/Item"
+    pattern: "items/{item}"
+    singular: "item"
+    plural: "items"
+  };
+
+  // Lifecycle state. Transitions are defined in
+  // specs/002-single-worker-batch-pilot/data-model.md and implemented in
+  // internal/protocol.
+  enum State {
+    // Not set.
+    STATE_UNSPECIFIED = 0;
+
+    // Admitted; waiting for a controller pass to claim it.
+    STATE_ADMITTED = 1;
+
+    // A work attempt holds the worker slot.
+    STATE_RUNNING = 2;
+
+    // A verified artifact exists; waiting for the publisher.
+    STATE_AWAITING_PUBLISH = 3;
+
+    // The publisher has written an intent and is pushing.
+    STATE_PUBLISHING = 4;
+
+    // The branch head equals the intent's new commit; CI runs.
+    STATE_PUBLISHED = 5;
+
+    // CI succeeded on the head; a review claim is pending.
+    STATE_REVIEWING = 6;
+
+    // The PR is marked ready for the human reviewer.
+    STATE_READY = 7;
+
+    // The PR was approved and the factory merged it.
+    STATE_MERGED = 8;
+
+    // Stopped for an operator; `parked_reason` says why.
+    STATE_PARKED = 9;
+
+    // A critic attempt holds the worker slot for the current head.
+    STATE_REVIEW_RUNNING = 10;
+
+    // The head's receipt has remaining accept findings; a work attempt is
+    // pending, or operator declines may clear the findings.
+    STATE_REMEDIATING = 11;
+  }
+
+  // Who may act on the item.
+  enum Owner {
+    // Not set.
+    OWNER_UNSPECIFIED = 0;
+
+    // The factory controller and publisher.
+    OWNER_FACTORY = 1;
+
+    // Ownership is being handed to or from the factory; no claims.
+    OWNER_DRAINING = 2;
+
+    // An operator on the jump box.
+    OWNER_OPERATOR = 3;
+  }
+
+  // Resource name, `items/{item}`.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^items/[a-z0-9-]{1,63}$"
+  ];
+
+  // The admitted request, verbatim.
+  IntakeRequest request = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Lifecycle state.
+  State state = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Who may act.
+  Owner owner = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Fencing token. Incremented on every claim; a job, artifact or intent from
+  // an older epoch is refused.
+  int64 epoch = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The commit the item's branch is based on.
+  string base_sha = 6 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The branch the publisher owns, `factory/{item}`.
+  string branch = 7 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The pull request number, once opened (as a draft).
+  int64 pull_request = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The head for which the PR was last marked ready; empty when not ready.
+  string ready_sha = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // All attempts, in order.
+  repeated Attempt attempts = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Work attempts started because of accepted review findings.
+  int32 remediation_rounds = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Finding fingerprints the operator declined. Durable, not head-keyed.
+  repeated string declined_fingerprints = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Why the item is parked; set only in PARKED.
+  ParkedReason parked_reason = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // When the item was admitted.
+  google.protobuf.Timestamp create_time = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Last state change.
+  google.protobuf.Timestamp update_time = 15 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // SHA-256 of the issue body at admission, lower-case hex (FR-005a).
+  string issue_body_sha256 = 16 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+
+  // Repository path of the pinned specification the item works from. Two
+  // scalars rather than `PinnedFile` because that message lives in
+  // job.proto, which imports this file (an import cycle otherwise).
+  string spec_path = 17 [(google.api.field_behavior) = IMMUTABLE];
+
+  // SHA-256 of that specification at admission, lower-case hex.
+  string spec_sha256 = 18 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+
+  // The operator's reason when `factoryctl park` parked the item
+  // (PARKED_REASON_OPERATOR); empty otherwise.
+  string parked_detail = 19 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Optional W3C trace context for causal links only, never authority. Invalid
+  // or absent values are ignored by telemetry without refusing business work.
+  string trace_parent = 20 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Measurements of one attempt, recorded by the launcher in the manifest and
+// copied by the controller (FR-018). Costs are micro-USD.
+message AttemptMetrics {
+  // Time between job creation and the VM starting.
+  google.protobuf.Duration queue_duration = 1;
+
+  // Clone wall-clock.
+  google.protobuf.Duration clone_duration = 2;
+
+  // Build wall-clock.
+  google.protobuf.Duration build_duration = 3;
+
+  // Test wall-clock.
+  google.protobuf.Duration test_duration = 4;
+
+  // Hook latency per stage (`pre-commit`, `commit-msg`, `pre-push`).
+  map<string, google.protobuf.Duration> hook_latency = 5;
+
+  // Peak resident memory, bytes.
+  int64 peak_memory_bytes = 6;
+
+  // Peak disk usage, bytes.
+  int64 peak_disk_bytes = 7;
+
+  // Peak inode count.
+  int64 peak_inodes = 8;
+
+  // Model spend.
+  int64 model_cost_micros = 9;
+
+  // Compute spend.
+  int64 compute_cost_micros = 10;
+
+  // Artifact storage spend.
+  int64 artifact_cost_micros = 11;
+
+  // Network egress spend.
+  int64 network_cost_micros = 12;
+
+  // Logging spend.
+  int64 log_cost_micros = 13;
+}
+
+// One bounded run on the worker.
+message Attempt {
+  // What the attempt does.
+  enum Kind {
+    // Not set.
+    KIND_UNSPECIFIED = 0;
+
+    // Produces an artifact for publication.
+    KIND_WORK = 1;
+
+    // Produces a review manifest; writes no commit.
+    KIND_REVIEW = 2;
+  }
+
+  // How the attempt ended.
+  enum Outcome {
+    // Not set; the attempt is live.
+    OUTCOME_UNSPECIFIED = 0;
+
+    // Artifact or manifest accepted.
+    OUTCOME_SUCCEEDED = 1;
+
+    // Crash, missing artifact, or rejected manifest. Counts toward the infra cap.
+    OUTCOME_INFRA_FAILURE = 2;
+
+    // The agent finished but the result failed verification or CI. Counts
+    // toward the semantic cap.
+    OUTCOME_SEMANTIC_FAILURE = 3;
+
+    // Quota denied; counts toward the quota cap.
+    OUTCOME_QUOTA = 4;
+
+    // Exceeded the queue or run bound and was cancelled.
+    OUTCOME_TIMEOUT = 5;
+
+    // Cancelled by the controller for another reason.
+    OUTCOME_CANCELLED = 6;
+  }
+
+  // The epoch the attempt was claimed in.
+  int64 epoch = 1 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Kind of attempt.
+  Kind kind = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Deterministic Batch job ID, `{item}-{epoch}`. Re-creating is idempotent.
+  string job_id = 3 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Spend reserved before the job was created, in micro-USD.
+  int64 reserved_micros = 4 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Spend settled after the job ended, in micro-USD. Never exceeds the
+  // reservation.
+  int64 settled_micros = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Outcome.
+  Outcome outcome = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The commit the attempt was given as its parent (work) or reviewed (review).
+  string parent_sha = 7 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Feedback item IDs delivered to this attempt. Each ID is claimed by at
+  // most one attempt.
+  repeated string claimed_feedback_ids = 8 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Job creation time.
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Terminal observation time.
+  google.protobuf.Timestamp end_time = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Measurements, when the attempt produced a manifest.
+  AttemptMetrics metrics = 11 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Free-form diagnostic refining `outcome` for operators and cost reports
+  // (for example `hook-failure: shell-lint`, `credit-denied`, `oom`). Not a
+  // closed vocabulary; the closed classification is `outcome`.
+  string reason = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The manifest object the controller read when it classified the
+  // attempt: name, the exact generation and the digest of those bytes. The
+  // publisher reads the manifest by this generation (P1) and refuses any
+  // other generation, so a replacement uploaded after classification is
+  // never published. Unset when no manifest of this epoch was read.
+  ObjectRef manifest = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// The publisher's linearisation point. Stored as the object
+// `items/{item}/intents/{epoch}`; it is keyed by its object path and has no
+// resource name of its own (it is never addressed through an API). Written by compare-and-swap before
+// the push; the branch may only ever contain commits named by a completed
+// intent, each at most once.
+message PublishIntent {
+  // Lifecycle of an intent.
+  enum State {
+    // Not set.
+    STATE_UNSPECIFIED = 0;
+
+    // Written; the push may or may not have happened.
+    STATE_PENDING = 1;
+
+    // The branch head equals `new_sha`.
+    STATE_COMPLETED = 2;
+
+    // The push was refused because the branch moved; the item is parked.
+    STATE_SUPERSEDED = 3;
+  }
+
+  // The epoch whose artifact is being published.
+  int64 epoch = 1 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Expected branch head before the push (empty for branch creation).
+  string old_sha = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The commit being pushed.
+  string new_sha = 3 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Lifecycle state.
+  State state = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Why an item is parked.
+enum ParkedReason {
+  // Not set.
+  PARKED_REASON_UNSPECIFIED = 0;
+
+  // An attempt cap (infra, semantic or quota) was reached.
+  PARKED_REASON_ATTEMPT_CAP = 1;
+
+  // The next reservation does not fit in the remaining budget.
+  PARKED_REASON_BUDGET = 2;
+
+  // Review rounds or caps exhausted.
+  PARKED_REASON_REVIEW_CAP = 3;
+
+  // The branch moved outside the publisher.
+  PARKED_REASON_EXTERNAL_BRANCH_MOVEMENT = 4;
+
+  // CI on the head did not conclude within the CI-wait bound.
+  PARKED_REASON_CI_TIMEOUT = 5;
+
+  // The operator parked it.
+  PARKED_REASON_OPERATOR = 6;
+
+  // The pull request was closed without being merged: the operator's
+  // non-merge exit for an item that has a pull request.
+  PARKED_REASON_PR_CLOSED = 7;
+
+  // The item's own inputs or tenant policy deterministically refuse every
+  // attempt (an admitted spec or issue that does not match its pin, a
+  // tenant trailer with no value to render), so no claim can succeed.
+  PARKED_REASON_INVALID_INPUT = 8;
+}

@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "staticelf_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/deploy/staticelf",
+    visibility = ["//:__subpackages__"],
+    deps = ["//tools/deploy"],
+)
+
+# No pipeline runs this any more; //infra/image:image_test checks the binaries
+# inside the images. Kept because removing it would drop a coverage floor.
+go_binary(
+    name = "staticelf",
+    embed = [":staticelf_lib"],
+    visibility = ["//:__subpackages__"],
+)
+
+go_test(
+    name = "staticelf_test",
+    srcs = ["main_test.go"],
+    embed = [":staticelf_lib"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

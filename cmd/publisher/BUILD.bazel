@@ -1,0 +1,64 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "publisher_lib",
+    srcs = [
+        "main.go",
+        "wire.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/cmd/publisher",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/credentials",
+        "//internal/gcp",
+        "//internal/github",
+        "//internal/publisher",
+        "//internal/store",
+        "//internal/telemetry",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//option",
+    ],
+)
+
+# The Cloud Run Job binary, static for the libc-less base, which
+# //infra/image:publisher_image packs.
+go_binary(
+    name = "publisher",
+    embed = [":publisher_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+# run and parse over the store and GitHub fakes (nothing to do, lease
+# held, undecided policy, missing rubric, pass failures); wireGCP over a
+# local Storage endpoint and a local stand-in for the metadata server,
+# Secret Manager and the GitHub API (no credential reaches CI).
+go_test(
+    name = "publisher_test",
+    srcs = ["main_test.go"],
+    args = ["-rapid.seed=336"],
+    embed = [":publisher_lib"],
+    deps = [
+        "//internal/github",
+        "//internal/publisher",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_api//option",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

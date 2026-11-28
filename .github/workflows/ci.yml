@@ -1,0 +1,228 @@
+# Trusted CI runs on fresh GitHub-hosted runners with a read-only token and
+# without secrets or deployment steps (constitution VI). The local prek hooks
+# and this workflow use the same check catalogue (tools/hooks/parity_test.sh).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates:
+    name: Credentialless gates
+    runs-on: ubuntu-24.04
+    # Allow a cold runner to fetch and build the toolchains, images and browser.
+    timeout-minutes: 60
+    steps:
+      - name: Free runner disk space
+        # Bazel builds the OCI layers, browser tests and coverage on this disk.
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          df -h .
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Bazel
+        uses: bazel-contrib/setup-bazel@104e3eea9447cdaa4b00d0fb46191a3985d26ab3 # 0.19.1
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+          cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          bazelrc: build --experimental_disk_cache_gc_max_size=3G
+
+      - name: Resolve base commit
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT" == workflow_dispatch || ( "$EVENT" == push && "$BASE_SHA" =~ ^0{40}$ ) ]]; then
+            parents="$(git show -s --format=%P HEAD)"
+            BASE_SHA="${parents%% *}"
+            if [[ -z "$BASE_SHA" ]]; then
+              echo "::notice title=Compatibility baseline::This root commit has no predecessor. Current coverage floors apply."
+              exit 0
+            fi
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "no base commit for $EVENT" >&2
+            exit 1
+          fi
+          echo "sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Lockfile
+        run: bazelisk mod deps --lockfile_mode=error > /dev/null
+
+      - name: Check catalogue
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bazelisk run //:check -- --base-sha "$BASE"
+          else
+            bazelisk run //:check
+          fi
+
+      - name: Dependency drift
+        run: |
+          bazelisk run @io_bazel_rules_go//go -- mod tidy -e -diff
+
+      - name: Default targets stay inside a worker's egress
+        # contracts/job.md: a worker's `bazel test //...` must not reach the
+        # Debian archive or an image registry, so nothing outside `manual`
+        # may depend on a package or a pulled base. Must print nothing.
+        run: |
+          paths="$(bazelisk query 'allpaths(//... except attr(tags, "[\\[ ]manual[,\\]]", //...), @worker//... + @debian_bookworm_slim_linux_amd64//:all + @distroless_static_nonroot_linux_amd64//:all)')"
+          test -z "$paths" || { echo "$paths"; exit 1; }
+
+      - name: Build and test
+        # image_test is `manual`, so `//...` stays inside a worker's egress. It
+        # builds the three images factory-build pushes, by the same targets, and
+        # inspects them byte for byte.
+        run: bazelisk test //... //infra/image:image_test
+
+      - name: Record the synthetic board and operator CLI
+        env:
+          DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir "$DEMO_OUTPUT"
+          bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:board_e2e_test
+          archive="$(bazelisk info bazel-testlogs)/web/e2e/board_e2e_test/test.outputs/outputs.zip"
+          python3 tools/demo-recording/export_board.py "$archive" "$DEMO_OUTPUT"
+          bazelisk build //cmd/factoryctl //core/e2etestdaemon //cmd/launcher //tools/web/browser:browser //tools/demo-recording/media
+          bin="$(bazelisk info bazel-bin)"
+          export FACTORYCTL="$bin/cmd/factoryctl/factoryctl_/factoryctl"
+          export FACTORY_CORE_DAEMON="$bin/core/e2etestdaemon/e2etestdaemon_/e2etestdaemon"
+          export FACTORY_LAUNCHER="$bin/cmd/launcher/launcher_/launcher"
+          ffmpeg="$bin/tools/web/browser/browser/ffmpeg-1013/ffmpeg-linux"
+          media="$bin/tools/demo-recording/media/media_/media"
+          python3 tools/demo-recording/cli.py "$DEMO_OUTPUT"
+          bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:film_scenes_test
+          film_archive="$(bazelisk info bazel-testlogs)/web/e2e/film_scenes_test/test.outputs/outputs.zip"
+          python3 tools/demo-recording/export_board.py --film-scenes "$film_archive" "$DEMO_OUTPUT/film-scenes"
+          python3 tools/demo-recording/verify.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" \
+            "$DEMO_OUTPUT/film-scenes" film-signin.webm film-populated-paused.webm film-released-readonly.webm film-tablet-grid.webm board-walkthrough-desktop.webm board-walkthrough-phone.webm
+          python3 tools/demo-recording/editorial.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT"
+          python3 tools/demo-recording/export_board.py --gap-scenes "$film_archive" "$DEMO_OUTPUT/gap-shots"
+          python3 tools/demo-recording/gaps.py --decoder "$ffmpeg" --media-tool "$media" --mp4-encoder "" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT/gap-shots"
+          bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:hosted_story_test
+          hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
+          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL"
+
+      - name: Publish synthetic demo recordings
+        id: demonstrations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-synthetic-demo-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/synthetic-demo/board-paused.webm
+            ${{ runner.temp }}/synthetic-demo/board-paused.gif
+            ${{ runner.temp }}/synthetic-demo/board-denied.webm
+            ${{ runner.temp }}/synthetic-demo/board-denied.gif
+            ${{ runner.temp }}/synthetic-demo/board-mobile.webm
+            ${{ runner.temp }}/synthetic-demo/board-mobile.gif
+            ${{ runner.temp }}/synthetic-demo/board-outage.webm
+            ${{ runner.temp }}/synthetic-demo/board-outage.gif
+            ${{ runner.temp }}/synthetic-demo/cli.cast
+            ${{ runner.temp }}/synthetic-demo/cli.webm
+            ${{ runner.temp }}/synthetic-demo/cli.gif
+            ${{ runner.temp }}/synthetic-demo/cli-chapters.json
+            ${{ runner.temp }}/synthetic-demo/cli-walkthrough.webm
+            ${{ runner.temp }}/synthetic-demo/cli-walkthrough.gif
+            ${{ runner.temp }}/synthetic-demo/board-walkthrough.webm
+            ${{ runner.temp }}/synthetic-demo/board-walkthrough.gif
+            ${{ runner.temp }}/synthetic-demo/software-factory-walkthrough.webm
+            ${{ runner.temp }}/synthetic-demo/software-factory-walkthrough.gif
+            ${{ runner.temp }}/synthetic-demo/chapters/*.gif
+            ${{ runner.temp }}/synthetic-demo/manifest.json
+            ${{ runner.temp }}/synthetic-demo/demo-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/feature-scene-map.md
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-signin.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-signin.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-populated-paused.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-populated-paused.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-released-readonly.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-released-readonly.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-tablet-grid.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/film-tablet-grid.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/board-walkthrough-desktop.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/board-walkthrough-desktop.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/board-walkthrough-phone.webm
+            ${{ runner.temp }}/synthetic-demo/film-scenes/board-walkthrough-phone.gif
+            ${{ runner.temp }}/synthetic-demo/film-scenes/manifest.json
+            ${{ runner.temp }}/synthetic-demo/film-scenes/demo-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/gap-shots/*.cast
+            ${{ runner.temp }}/synthetic-demo/gap-shots/*.webm
+            ${{ runner.temp }}/synthetic-demo/gap-shots/*.gif
+            ${{ runner.temp }}/synthetic-demo/gap-shots/manifest.json
+            ${{ runner.temp }}/synthetic-demo/gap-shots/demo-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/hosted/*.webm
+            ${{ runner.temp }}/synthetic-demo/hosted/*.gif
+            ${{ runner.temp }}/synthetic-demo/hosted/*.receipt.json
+            ${{ runner.temp }}/synthetic-demo/hosted/hosted-manifest.json
+            ${{ runner.temp }}/synthetic-demo/hosted/hosted-evidence-comment.md
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link recordings in the run summary
+        env:
+          RECORDINGS: ${{ steps.demonstrations.outputs.artifact-url }}
+          DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
+        run: |
+          {
+            echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS})"
+            echo ""
+            cat "$DEMO_OUTPUT/demo-evidence-comment.md"
+            echo ""
+            cat "$DEMO_OUTPUT/feature-scene-map.md"
+            echo ""
+            cat "$DEMO_OUTPUT/film-scenes/demo-evidence-comment.md"
+            echo ""
+            cat "$DEMO_OUTPUT/hosted/hosted-evidence-comment.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage ratchet
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          bazelisk coverage --combined_report=lcov //...
+          report="$(bazelisk info output_path)/_coverage/_coverage_report.dat"
+          if [ -n "$BASE" ] && git cat-file -e "$BASE:tools/quality/package_coverage_floors.json" 2>/dev/null; then
+            git show "$BASE:tools/quality/package_coverage_floors.json" > "$RUNNER_TEMP/base_floors.json"
+            bazelisk run //:coverage.check -- --lcov "$report" --floors "$PWD/tools/quality/package_coverage_floors.json" --base-floors "$RUNNER_TEMP/base_floors.json"
+          else
+            bazelisk run //:coverage.check -- --lcov "$report" --floors "$PWD/tools/quality/package_coverage_floors.json"
+          fi
+
+      - name: No credential reached this job
+        run: |
+          test -z "${BUILDBUDDY_API_KEY:-}"
+          test -z "${GITHUB_TOKEN:-}${GH_TOKEN:-}"
+          ! git config --get-regexp '^http\..*\.extraheader$' >/dev/null
+
+  ci:
+    name: ci
+    needs: [gates]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Aggregate
+        env:
+          GATES: ${{ needs.gates.result }}
+        run: test "$GATES" = success

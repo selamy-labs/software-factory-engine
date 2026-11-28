@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "PilotProto";
+option java_package = "dev.selamy.factory.v1";
+
+// The single pilot-wide record (object `pilot/state`), changed only by
+// compare-and-swap. It holds everything that must be exclusive across
+// items: the worker slot, the publisher lease, the ready-PR counter and the
+// spend ledger totals. Written by the controller (slot, spend) and the
+// publisher (lease, counter).
+message PilotState {
+  // Who holds the single worker slot.
+  message Slot {
+    // Item resource name.
+    string item = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+    // The epoch of the attempt holding the slot.
+    int64 epoch = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+    // When the claim pass took the slot. A slot whose epoch is not yet
+    // recorded on the item is retired only once the pass timeout has
+    // passed since then, so a pass still claiming is never undone by an
+    // overlapping one.
+    google.protobuf.Timestamp take_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // The publisher lease.
+  message Lease {
+    // Opaque identity of the holding publisher pass.
+    string holder = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+    // When the lease expires unless renewed.
+    google.protobuf.Timestamp expire_time = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
+  // The active item, if any (one at a time in the pilot).
+  string active_item = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The worker slot; unset when free.
+  Slot slot = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The publisher lease; unset when free.
+  Lease lease = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Field 4 was the ready-PR counter; K is now counted from items in
+  // STATE_READY (contracts/publication.md), so no counter can drift.
+  reserved 4;
+  reserved "ready_prs";
+
+  // Sum of reservations across all attempts, in micro-USD.
+  int64 reserved_micros = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Sum of settlements across all attempts, in micro-USD.
+  int64 settled_micros = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

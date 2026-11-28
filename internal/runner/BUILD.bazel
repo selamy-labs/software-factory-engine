@@ -1,0 +1,44 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "runner",
+    srcs = [
+        "allowlist.go",
+        "gates.go",
+        "preflight.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/runner",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/credentials",
+        "//internal/procrun",
+        "@com_github_burntsushi_toml//:toml",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = [
+        "gates_test.go",
+        "preflight_test.go",
+    ],
+    data = [
+        "//:.pre-commit-config.yaml",
+        "//tools/hooks:run.sh",
+        "//tools/quality:check.sh",
+        "@multitool//tools/prek",
+    ],
+    embed = [":runner"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

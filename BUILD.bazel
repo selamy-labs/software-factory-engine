@@ -1,0 +1,82 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
+load("@buildifier_prebuilt//:rules.bzl", "buildifier", "buildifier_test")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+exports_files([
+    ".github/ISSUE_TEMPLATE/factory-task.yml",
+    ".pre-commit-config.yaml",
+    "MODULE.bazel",
+    "MODULE.bazel.lock",
+    "buf.yaml",
+    "specs/002-single-worker-batch-pilot/fixture-task.md",
+    "specs/002-single-worker-batch-pilot/rubric.md",
+    "specs/002-single-worker-batch-pilot/spec.md",
+    "buf.lock",
+    "api-linter.yaml",
+    "_typos.toml",
+    ".gitleaks.toml",
+    "go.mod",
+    "go.sum",
+])
+
+filegroup(
+    name = "workflows",
+    srcs = glob(
+        [
+            ".github/workflows/*.yml",
+            ".github/workflows/*.yaml",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//tools/quality/workflow_policy:__pkg__"],
+)
+
+filegroup(
+    name = "ci_workflow",
+    srcs = [".github/workflows/ci.yml"],
+    visibility = ["//tools/hooks:__pkg__"],
+)
+
+# `bazel run //:buildifier` formats Starlark; `bazel test //:buildifier_test`
+# is the gate.
+buildifier(
+    name = "buildifier",
+    exclude_patterns = ["./.git/*"],
+    lint_mode = "fix",
+    mode = "fix",
+)
+
+buildifier_test(
+    name = "buildifier_test",
+    srcs = glob(
+        [
+            "**/*.bzl",
+            "**/BUILD.bazel",
+        ],
+        allow_empty = True,
+    ) + ["MODULE.bazel"],
+    lint_mode = "warn",
+    mode = "diff",
+    no_sandbox = True,
+    workspace = "//:MODULE.bazel",
+)
+
+# The umbrella gate. `bazel run //:check -- --base-sha <sha>` runs every
+# credentialless gate over the checkout; CI runs the same target.
+alias(
+    name = "check",
+    actual = "//tools/quality:check",
+)
+
+alias(
+    name = "coverage.check",
+    actual = "//tools/quality/coverage_check",
+)
+
+npm_link_all_packages(name = "node_modules")
+
+ts_config(
+    name = "tsconfig",
+    src = "tsconfig.json",
+    visibility = ["//visibility:public"],
+)

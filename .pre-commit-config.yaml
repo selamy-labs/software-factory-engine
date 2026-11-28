@@ -1,0 +1,115 @@
+# Git lifecycle hooks, run by prek (pinned in multitool.lock.json, installed
+# with `bazel run //tools/hooks:install`). Only `repo: local` hooks: no hook
+# repositories or language runtimes are ever downloaded. Every hook calls the
+# canonical catalogue in tools/quality/check.sh through a Bazel-built runner,
+# so the hooks, `bazel run //:check` and CI run the same code
+# (//tools/hooks:parity_test proves the mapping is complete).
+#
+# Stages and budgets (measured by `bazel run //tools/hooks:timing`):
+#   pre-commit  staged-file hygiene          goal < 10 s
+#   commit-msg  message rules                 goal < 1 s
+#   pre-push    affected tests, drift, compat goal < 2 min
+#
+# Heavy, whole-workspace steps run once per invocation (pass_filenames:
+# false) so they are never re-launched per file batch.
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+default_stages: [pre-commit]
+fail_fast: false
+minimum_pre_commit_version: "3.0.0"
+
+repos:
+  - repo: local
+    hooks:
+      # ---- pre-commit: staged files only, fast ----------------------------
+      - id: shell-format
+        name: shell-format (shfmt)
+        entry: tools/hooks/run.sh gate shell-format
+        language: system
+        files: '\.sh$'
+      - id: shell-lint
+        name: shell-lint (shellcheck)
+        entry: tools/hooks/run.sh gate shell-lint
+        language: system
+        files: '\.sh$'
+      - id: buildifier
+        name: buildifier
+        entry: tools/hooks/run.sh buildifier
+        language: system
+        files: '(BUILD\.bazel|MODULE\.bazel|\.bzl)$'
+      - id: proto-format
+        name: proto-format (buf format)
+        entry: tools/hooks/run.sh gate proto-format
+        language: system
+        files: '\.proto$'
+      - id: merge-markers
+        name: merge-markers
+        entry: tools/hooks/run.sh gate merge-markers
+        language: system
+      - id: secrets
+        name: secrets (gitleaks, staged diff)
+        entry: tools/hooks/run.sh gate secrets
+        language: system
+        # Filenames are passed so the gate scans the staged diff at commit
+        # time; whole-history scanning belongs to pre-push and CI.
+        pass_filenames: true
+      - id: spelling
+        name: spelling (typos)
+        entry: tools/hooks/run.sh gate spelling
+        language: system
+      - id: no-dockerfile
+        name: no-dockerfile (images come from //infra/image)
+        entry: tools/hooks/run.sh gate no-dockerfile
+        language: system
+        pass_filenames: false
+      - id: suppressions
+        name: suppressions (allowlist only)
+        entry: tools/hooks/run.sh gate suppressions
+        language: system
+        files: '\.(go|proto|sh|bzl|bazel|ya?ml)$'
+      - id: go-format
+        name: go-format (gofmt)
+        entry: tools/hooks/run.sh gate go-format
+        language: system
+        files: '\.go$'
+      - id: complexity
+        name: complexity (cognitive <= 15)
+        entry: tools/hooks/run.sh gate complexity
+        language: system
+        files: '\.go$'
+
+      # ---- commit-msg ------------------------------------------------------
+      - id: commit-message
+        name: "commit-message (type(scope): subject, body rules)"
+        entry: tools/hooks/run.sh commit-msg
+        language: system
+        stages: [commit-msg]
+
+      # ---- pre-push: whole tree, once --------------------------------------
+      - id: lockfile-drift
+        name: lockfile-drift (MODULE.bazel.lock, go.mod, go.sum)
+        entry: tools/hooks/run.sh drift
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: workflow-policy
+        name: workflow-policy (actionlint, zizmor, workflow-efficiency)
+        entry: tools/hooks/run.sh gates actionlint zizmor workflow-efficiency
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: proto-compat
+        name: proto-compat (buf lint, api-linter, buf breaking vs upstream)
+        entry: tools/hooks/run.sh proto-compat
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: affected-tests
+        name: affected-tests (bazel test, affected targets)
+        entry: tools/hooks/run.sh affected-tests
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true

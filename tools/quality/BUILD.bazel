@@ -1,0 +1,111 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files([
+    "README.md",
+    "check.sh",
+    "complexity_initial_baseline.txt",
+    "package_coverage_floors.json",
+    "suppression_allowlist.txt",
+    "workflow_policy_baseline.txt",
+])
+
+# Every credentialless gate, in one entry point. Tool binaries come from the
+# multitool hub pinned in //:multitool.lock.json, never from the host.
+sh_binary(
+    name = "check",
+    srcs = ["check.sh"],
+    data = [
+        "workflow_policy_baseline.txt",
+        "//:.gitleaks.toml",
+        "//:_typos.toml",
+        "//:api-linter.yaml",
+        "//tools/quality/complexity",
+        "//tools/quality/coverage_check",
+        "//tools/quality/workflow_policy",
+        "@com_github_googleapis_api_linter_v2//cmd/api-linter",
+        "@go_sdk//:bin/gofmt",
+        "@multitool//tools/actionlint",
+        "@multitool//tools/gitleaks",
+        "@multitool//tools/shellcheck",
+        "@multitool//tools/shfmt",
+        "@multitool//tools/typos",
+        "@multitool//tools/zizmor",
+        "@rules_buf_toolchains//:buf",
+    ],
+    env = {
+        "ACTIONLINT": "$(rootpath @multitool//tools/actionlint)",
+        "API_LINTER": "$(rootpath @com_github_googleapis_api_linter_v2//cmd/api-linter)",
+        "BUF": "$(rootpath @rules_buf_toolchains//:buf)",
+        "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
+        "GITLEAKS": "$(rootpath @multitool//tools/gitleaks)",
+        "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
+        "SHELLCHECK": "$(rootpath @multitool//tools/shellcheck)",
+        "SHFMT": "$(rootpath @multitool//tools/shfmt)",
+        "TYPOS": "$(rootpath @multitool//tools/typos)",
+        "WORKFLOW_POLICY": "$(rootpath //tools/quality/workflow_policy)",
+        "ZIZMOR": "$(rootpath @multitool//tools/zizmor)",
+    },
+    visibility = ["//visibility:public"],
+)
+
+go_library(
+    name = "coverage",
+    srcs = ["coverage.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/quality",
+    visibility = ["//tools/quality:__subpackages__"],
+)
+
+go_test(
+    name = "coverage_test",
+    srcs = [
+        "coverage_extra_test.go",
+        "coverage_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    embed = [":coverage"],
+    deps = ["@net_pgregory_rapid//:rapid"],
+)
+
+# check.sh's proto-breaking gate: a README-only base has no baseline; an
+# existing schema is compared (compatible passes, breaking fails), also with a
+# quoted module path, a renamed module directory or a non-ASCII proto
+# filename; a missing base fails.
+sh_test(
+    name = "proto_breaking_test",
+    size = "small",
+    srcs = ["proto_breaking_test.sh"],
+    data = [
+        "check.sh",
+        "@rules_buf_toolchains//:buf",
+    ],
+    env = {
+        "BUF": "$(rootpath @rules_buf_toolchains//:buf)",
+        "CHECK": "$(rootpath check.sh)",
+    },
+)
+
+# A clean root checkout must check its tracked source and propagate a failure.
+sh_test(
+    name = "complexity_gate_test",
+    size = "small",
+    srcs = ["complexity_gate_test.sh"],
+    data = [
+        "check.sh",
+        "//tools/quality/complexity",
+    ],
+    env = {
+        "CHECK": "$(rootpath check.sh)",
+        "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
+    },
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

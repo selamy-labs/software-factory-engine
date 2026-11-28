@@ -1,0 +1,6 @@
+# Google API linter (https://linter.aip.dev). Nothing is disabled: the
+# proto gate bans in-file `(-- api-linter: ... --)` suppressions, and a rule
+# that genuinely does not apply is listed here with its reason, reviewed.
+- included_paths:
+    - "**/*.proto"
+  disabled_rules: []

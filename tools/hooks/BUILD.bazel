@@ -1,0 +1,42 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files([
+    "README.md",
+    "run.sh",
+    "commit_msg.sh",
+])
+
+# `bazel run //tools/hooks:install` installs the prek hooks into .git/hooks
+# using the prek binary pinned in //:multitool.lock.json. Bootstrap scripts
+# (jump box and the Batch worker image) run exactly this target.
+sh_binary(
+    name = "install",
+    srcs = ["install.sh"],
+    data = ["@multitool//tools/prek"],
+    env = {"PREK": "$(rootpath @multitool//tools/prek)"},
+)
+
+# Parity: every hook in .pre-commit-config.yaml maps to a catalogue gate or
+# a runner subcommand, every pre-commit/pre-push catalogue gate has a hook,
+# and CI runs the catalogue. The three cannot drift silently.
+sh_test(
+    name = "parity_test",
+    srcs = ["parity_test.sh"],
+    data = [
+        "run.sh",
+        "//:.pre-commit-config.yaml",
+        "//:ci_workflow",
+        "//tools/quality:check.sh",
+    ],
+)
+
+# Timing: runs each stage over the whole tree and reports wall time against
+# the budgets (pre-commit < 10 s, pre-push < 2 min). Advisory; the number is
+# evidence for the spec, not a gate.
+sh_binary(
+    name = "timing",
+    srcs = ["timing.sh"],
+    data = ["@multitool//tools/prek"],
+    env = {"PREK": "$(rootpath @multitool//tools/prek)"},
+)

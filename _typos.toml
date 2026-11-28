@@ -1,0 +1,15 @@
+[default]
+extend-ignore-re = [
+  "[A-Z][a-z]+[A-Z][A-Za-z0-9]*", # CamelCase identifiers
+  "[0-9a-f]{7,40}", # Git revision identifiers
+  "AHj4[A-Za-z0-9_-]{20,}", # Google Docs revision identifiers
+]
+
+[default.extend-words]
+Bzlmod = "Bzlmod"
+buildifier = "buildifier"
+gitleaks = "gitleaks"
+rules_multitool = "rules_multitool"
+SpecKit = "SpecKit"
+typos = "typos"
+zizmor = "zizmor"

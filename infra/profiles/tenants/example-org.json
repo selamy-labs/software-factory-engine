@@ -1,0 +1,23 @@
+{
+  "owner": "example-org",
+  "publisher_app": "example-publisher",
+  "billing_secret": {
+    "secret": "projects/example-factory/secrets/example-model-parent"
+  },
+  "commit_trailers": [
+    "Factory-Item",
+    "Factory-Attempt",
+    "Co-Authored-By"
+  ],
+  "commit_author": {
+    "name": "example-publisher[bot]",
+    "email": "100000+example-publisher[bot]@users.noreply.github.com"
+  },
+  "co_authored_by": "Example Factory Assistant",
+  "critic_comment_identity": "example-critic",
+  "operator_accounts": [
+    "example-operator"
+  ],
+  "ci_check_name": "example-org-ci",
+  "ci_app_id": 123456
+}

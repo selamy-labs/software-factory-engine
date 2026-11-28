@@ -1,0 +1,24 @@
+diff --git a/js/private/coverage/bundle/c8.js b/js/private/coverage/bundle/c8.js
+--- a/js/private/coverage/bundle/c8.js
++++ b/js/private/coverage/bundle/c8.js
+@@ -81,6 +81,8 @@
+     tempDirectory: process.env.COVERAGE_DIR,
+     resolve: '',
+     src: pwd,
++    // Instrument original sources after remapping transpiled JavaScript.
++    excludeAfterRemap: true,
+     all: true,
+     reporter: ['lcovonly'],
+ })
+diff --git a/js/private/coverage/coverage.js b/js/private/coverage/coverage.js
+--- a/js/private/coverage/coverage.js
++++ b/js/private/coverage/coverage.js
+@@ -16146,6 +16146,8 @@
+     tempDirectory: process.env.COVERAGE_DIR,
+     resolve: '',
+     src: pwd,
++    // Instrument original sources after remapping transpiled JavaScript.
++    excludeAfterRemap: true,
+     all: true,
+     reporter: ['lcovonly'],
+ });

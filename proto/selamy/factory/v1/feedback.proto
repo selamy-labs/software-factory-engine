@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "FeedbackProto";
+option java_package = "dev.selamy.factory.v1";
+
+// One piece of feedback on an item's pull request. Stored as the object
+// `items/{item}/feedback/{id}`; keyed by its object path, never addressed
+// through an API, so it carries no resource name.
+//
+// Feedback is untrusted. It is delivered to a worker only as quoted data,
+// never as instructions, and only when its source is trusted and it refers to
+// the current head. Each item is claimed by at most one attempt.
+message FeedbackItem {
+  // Where the feedback came from. Only the three named sources are ever
+  // delivered; everything else is IGNORED.
+  enum Source {
+    // Not set.
+    SOURCE_UNSPECIFIED = 0;
+
+    // A comment by a configured operator account.
+    SOURCE_OPERATOR = 1;
+
+    // A conclusion of the configured CI check (name and App ID).
+    SOURCE_CI = 2;
+
+    // An accepted critic finding.
+    SOURCE_CRITIC = 3;
+
+    // Any other account or app. Never delivered.
+    SOURCE_IGNORED = 4;
+  }
+
+  // What happened to the feedback.
+  enum Disposition {
+    // Not set.
+    DISPOSITION_UNSPECIFIED = 0;
+
+    // Waiting to be claimed by an attempt.
+    DISPOSITION_OPEN = 1;
+
+    // Delivered to an attempt (`consumer_epoch`).
+    DISPOSITION_CONSUMED = 2;
+
+    // Refers to a head that is no longer current; never claimed.
+    DISPOSITION_STALE = 3;
+
+    // Declined by the operator; never claimed.
+    DISPOSITION_CLOSED_DECLINED = 4;
+  }
+
+  // Stable ID derived from the GitHub event (comment ID or check-run ID),
+  // so a redelivered event collapses onto one record.
+  string id = 1 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.min_len = 1
+  ];
+
+  // Source.
+  Source source = 2 [(google.api.field_behavior) = IMMUTABLE];
+
+  // The branch head the feedback refers to. Operator conversation comments
+  // are re-keyed to the new head in the completion CAS; CI and critic items
+  // and outdated line comments become STALE instead.
+  string head_sha = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // The feedback text, verbatim. Delivered to the worker as quoted data in
+  // `feedback.json`.
+  string body = 4 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Path and line for a review comment; empty for conversation comments.
+  string path = 5 [(google.api.field_behavior) = IMMUTABLE];
+
+  // Line for a review comment; 0 when not a line comment.
+  int32 line = 6 [(buf.validate.field).int32.gte = 0];
+
+  // Disposition.
+  Disposition disposition = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Epoch of the attempt that consumed the item; 0 when unconsumed.
+  int64 consumer_epoch = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // When the feedback was observed.
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

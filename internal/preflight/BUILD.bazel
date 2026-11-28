@@ -1,0 +1,12 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+
+go_test(
+    name = "preflight_test",
+    srcs = ["preflight_test.go"],
+    deps = [
+        "//internal/fixture",
+        "//internal/intake",
+        "//internal/publisher",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)

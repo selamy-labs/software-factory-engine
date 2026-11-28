@@ -1,0 +1,120 @@
+# Offline contract example. A live deployment requires private configuration.
+# Build and smoke-test the images, push them by digest, then write the release receipt once.
+substitutions:
+  _REGION: us-central1
+  _REGISTRY: example-registry
+  _ARTIFACTS_BUCKET: factory-artifacts.example.invalid
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 1800s
+
+steps:
+  # 1. Build the images and inspect the real outputs with Bazel: every digest,
+  #    the merged filesystem, the bytes of what ships (//infra/image:image_test,
+  #    the same test `bazel test //...` runs). Then hand the later steps the
+  #    digests, the smoke tarball and each push program. The output root is under
+  #    /workspace, which persists across steps; `.cache` is bazelignored. Bazel
+  #    refuses its repo contents cache inside the main repository, so
+  #    cloudbuild.bazelrc disables that cache for this build only.
+  - id: images
+    name: mirror.gcr.io/library/python@sha256:a5bab0ff300f91231c2e68bf73a8a8d60762ac39ce1c50eaf6803e4c38a9062b
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      bazelisk_sha256="5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992"
+      out=/workspace/.cache/factory-build
+      mkdir -p "$out/bin"
+      curl -fsSL --retry 3 -o "$out/bin/bazelisk" \
+        "https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-amd64"
+      echo "$bazelisk_sha256  $out/bin/bazelisk" | sha256sum -c --quiet
+      chmod 0755 "$out/bin/bazelisk"
+      cd /workspace
+      # The bases are public; a Cloud Build credential helper this image lacks
+      # must not fail the pull.
+      export DOCKER_CONFIG="$out/no-docker-credentials"
+      bazel=("$out/bin/bazelisk" --output_user_root=/workspace/.cache/bazel --bazelrc=/workspace/infra/deploy/cloudbuild.bazelrc)
+      "${bazel[@]}" test //infra/image:image_test
+      "${bazel[@]}" build //infra/image:digests //infra/image:worker_tarball
+      bin="$("${bazel[@]}" info bazel-bin)"
+      for name in worker controller publisher; do
+        cp "$bin/infra/image/${name}_image.json.sha256" "$out/$name.digest"
+        "${bazel[@]}" run --script_path="$out/push_$name" "//infra/image:push_$name"
+      done
+      cp "$bin/infra/image/worker_load/tarball.tar" "$out/worker.tar"
+
+  # 2. Start the worker image's tools, as its own user, with no network, before
+  #    anything is pushed. Docker runs the image here; it does not build it.
+  - id: smoke
+    name: gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      docker load -i /workspace/.cache/factory-build/worker.tar
+      docker run --rm --network=none --entrypoint /bin/bash factory-worker:smoke \
+        -c "$(cat /workspace/infra/image/worker/smoke.sh)" worker-smoke
+
+  # 3. Push the images Bazel built; oci_push pushes by digest, then applies the
+  #    tag. Tags are immutable in the registry; the tag is only how the next
+  #    step finds the digest. A credential helper, so no token reaches a file.
+  - id: push
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - PROJECT_ID=$PROJECT_ID
+      - COMMIT_SHA=$COMMIT_SHA
+      - REGION=$_REGION
+      - REGISTRY=$_REGISTRY
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      repo="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REGISTRY}"
+      gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+      for name in worker controller publisher; do
+        "/workspace/.cache/factory-build/push_$name" --repository "${repo}/${name}" --tag "${COMMIT_SHA}"
+      done
+
+  # 4. Resolve each pushed tag to its digest, refuse one that is not the digest
+  #    Bazel built, hash the job profile, and write
+  #    releases/<COMMIT_SHA>.json. `ifGenerationMatch=0`: a revision's release
+  #    file is written once and never rewritten. A JSON API upload, because
+  #    `gcloud storage cp --no-clobber` first reads the destination and this
+  #    identity holds only storage.objects.create (403 before any upload). The
+  #    token reaches curl on stdin from the printf builtin, never through argv
+  #    or a file; curl -f fails the step on 403, 412 and any other HTTP error.
+  #    A 412 after a retry can mean the first attempt landed: read the file
+  #    back before treating that failed build as having no release.
+  - id: release
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - PROJECT_ID=$PROJECT_ID
+      - COMMIT_SHA=$COMMIT_SHA
+      - REGION=$_REGION
+      - REGISTRY=$_REGISTRY
+      - ARTIFACTS_BUCKET=$_ARTIFACTS_BUCKET
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      repo="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REGISTRY}"
+      digest() {
+        local d
+        d="$(gcloud artifacts docker images describe "${repo}/$1:${COMMIT_SHA}" --format='value(image_summary.digest)')"
+        [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "refuse: no digest for $1" >&2; exit 1; }
+        [[ "$d" == "$(cat "/workspace/.cache/factory-build/$1.digest")" ]] || { echo "refuse: $1 is not the digest Bazel built" >&2; exit 1; }
+        printf '%s' "$d"
+      }
+      worker="$(digest worker)"
+      controller="$(digest controller)"
+      publisher="$(digest publisher)"
+      profile="sha256:$(sha256sum /workspace/infra/profiles/standard-v1.json | cut -d' ' -f1)"
+      out="/workspace/.cache/factory-build/${COMMIT_SHA}.json"
+      printf '{\n  "revision": "%s",\n  "images": {\n    "worker": "%s",\n    "controller": "%s",\n    "publisher": "%s"\n  },\n  "profile_digest": "%s"\n}\n' \
+        "$COMMIT_SHA" "$worker" "$controller" "$publisher" "$profile" >"$out"
+      cat "$out"
+      token="$(gcloud auth print-access-token)"
+      [[ -n "$token" ]] || { echo "refuse: no access token" >&2; exit 1; }
+      printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - \
+        -fsS --connect-timeout 10 --max-time 30 --retry 3 --retry-max-time 90 \
+        -X POST --data-binary "@$out" -H "Content-Type: application/json" \
+        "https://storage.googleapis.com/upload/storage/v1/b/${ARTIFACTS_BUCKET}/o?uploadType=media&name=releases%2F${COMMIT_SHA}.json&ifGenerationMatch=0"

@@ -1,0 +1,46 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+# Parsers for the release manifest and the job profile. Standard library
+# only; the controller's --print-release pass reuses these types.
+go_library(
+    name = "deploy",
+    srcs = [
+        "elf.go",
+        "manifest.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/deploy",
+    visibility = ["//:__subpackages__"],
+)
+
+# Validates the synthetic Cloud Build examples and their release contract.
+go_test(
+    name = "deploy_test",
+    srcs = [
+        "elf_test.go",
+        "manifest_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    data = [
+        "//infra/deploy:cloudbuild.bazelrc",
+        "//infra/deploy:cloudbuild-build.yaml.example",
+        "//infra/deploy:cloudbuild-plan.yaml.example",
+        "//infra/deploy:release.json",
+        "//infra/image:worker/smoke.sh",
+        "//infra/profiles:standard-v1.json",
+    ],
+    deps = [
+        ":deploy",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

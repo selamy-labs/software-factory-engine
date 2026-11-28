@@ -1,0 +1,7 @@
+# Reviewed lint suppressions and check exclusions. One per line:
+# <path>:<exact line>. Each needs a reason in the pull request that added it.
+tools/hooks/run.sh:    # shellcheck disable=SC2086 # the package list is whitespace-separated on purpose
+_typos.toml:extend-ignore-re = [
+_typos.toml:  "[A-Z][a-z]+[A-Z][A-Za-z0-9]*", # CamelCase identifiers
+_typos.toml:  "[0-9a-f]{7,40}", # Git revision identifiers
+_typos.toml:  "AHj4[A-Za-z0-9_-]{20,}", # Google Docs revision identifiers

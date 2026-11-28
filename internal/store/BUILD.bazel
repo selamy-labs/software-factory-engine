@@ -1,0 +1,52 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "store",
+    srcs = [
+        "file.go",
+        "gcs.go",
+        "memory.go",
+        "store.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/store",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//iterator",
+    ],
+)
+
+# The contract suite runs against the Memory fake and against the GCS adapter
+# over an in-process fake server. The real-bucket run skips unless
+# FACTORY_STORE_TEST_BUCKET is set (never in CI: no credential reaches it).
+go_test(
+    name = "store_test",
+    srcs = [
+        "contract_test.go",
+        "fakegcs_test.go",
+        "file_contract_test.go",
+        "file_test.go",
+        "gcs_test.go",
+        "memory_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    embed = [":store"],
+    deps = [
+        "@com_google_cloud_go_storage//:storage",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

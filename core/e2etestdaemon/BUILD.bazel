@@ -1,0 +1,35 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "e2etestdaemon_lib",
+    testonly = True,
+    srcs = ["main.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/core/e2etestdaemon",
+    deps = [
+        "//core",
+        "//internal/controller",
+        "//internal/credentials",
+        "//internal/github",
+        "//internal/intake",
+        "//internal/runner",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "//tools/deploy",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_binary(
+    name = "e2etestdaemon",
+    testonly = True,
+    embed = [":e2etestdaemon_lib"],
+    visibility = ["//core:__pkg__"],
+)
+
+go_test(
+    name = "e2etestdaemon_test",
+    testonly = True,
+    srcs = ["main_test.go"],
+    data = ["//infra/profiles:standard-v1.json"],
+    embed = [":e2etestdaemon_lib"],
+)

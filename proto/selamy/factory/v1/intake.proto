@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "IntakeProto";
+option java_package = "dev.selamy.factory.v1";
+
+// Durable snapshot used to resume a request-key admission after interruption.
+message IntakeReservation {
+  // SHA-256 of the normalized request.
+  string request_sha256 = 1;
+
+  // Allocated item ID.
+  string item_id = 2;
+
+  // Serialized Item snapshot at admission.
+  bytes item = 3;
+
+  // Pinned issue bytes.
+  bytes issue = 4;
+
+  // Pinned specification bytes.
+  bytes spec = 5;
+
+  // Serialized rejection decision when intake refused the request.
+  bytes rejection = 6;
+}
+
+// A request to admit one GitHub issue into the factory.
+//
+// Intake is the enforced contract between the router (today: an operator on
+// the jump box) and the factory. Every field is a reference; the request never
+// carries a secret or a token. See
+// specs/002-single-worker-batch-pilot/contracts/intake.md.
+message IntakeRequest {
+  // The target repository as `owner/name`. The factory GitHub App must be
+  // installed on it; the controller verifies the installation at admission.
+  string repository = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$"
+  ];
+
+  // The GitHub issue number. The issue must have been created from the
+  // factory issue form and must carry `label`.
+  int64 issue_number = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).int64.gt = 0
+  ];
+
+  // The opt-in label. The factory never acts on an issue
+  // without it, and removing it withdraws the request.
+  string label = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 50
+    }
+  ];
+
+  // The OpenRouter key that pays for model calls, by reference. The
+  // controller checks the reference against its allowlist and mints a
+  // short-lived, spend-capped child key per attempt; the parent key never
+  // reaches a worker.
+  SecretReference model_key = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+
+  // Spend limits for this item. Absent fields take the pilot defaults. The
+  // ordering `model_credit ≤ per_attempt ≤ total` is enforced by the
+  // controller at intake (`LIMITS_INVALID`), not by the schema.
+  SpendLimits limits = 5 [(google.api.field_behavior) = OPTIONAL];
+
+  // Opaque identifier of the caller, for the audit trail only. It grants
+  // nothing.
+  string requester = 6 [(google.api.field_behavior) = OPTIONAL];
+}
+
+// A reference to a Secret Manager secret version. The payload is never part
+// of any message.
+message SecretReference {
+  // Resource name of the secret, `projects/{project}/secrets/{secret}`.
+  string secret = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true,
+    (buf.validate.field).string.pattern = "^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/secrets/[A-Za-z0-9_-]{1,255}$"
+  ];
+
+  // Secret version, a number or `latest`.
+  string version = 2 [
+    (google.api.field_behavior) = OPTIONAL,
+    (buf.validate.field).string.pattern = "^(latest|[0-9]+)$"
+  ];
+}
+
+// Spend limits in integer micro-USD so that sums are exact.
+message SpendLimits {
+  // Total the item may consume across all attempts.
+  int64 total_micros = 1 [
+    (buf.validate.field).int64.gt = 0,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+
+  // Reservation made before each attempt starts.
+  int64 per_attempt_micros = 2 [
+    (buf.validate.field).int64.gt = 0,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+
+  // Credit on the per-attempt model key. Must not exceed `per_attempt_micros`.
+  int64 model_credit_micros = 3 [
+    (buf.validate.field).int64.gt = 0,
+    (google.api.field_behavior) = OPTIONAL
+  ];
+}
+
+// The controller's durable decision on an intake request.
+message IntakeDecision {
+  // Outcome of intake.
+  enum Outcome {
+    // Not set.
+    OUTCOME_UNSPECIFIED = 0;
+
+    // The request became an item.
+    OUTCOME_ADMITTED = 1;
+
+    // The request was refused; `reasons` says why.
+    OUTCOME_REJECTED = 2;
+  }
+
+  // Outcome of intake.
+  Outcome outcome = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Resource name of the created item (`items/{item}`), set when admitted.
+  string item = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Machine-readable rejection reasons.
+  repeated RejectionReason reasons = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // When the decision was recorded.
+  google.protobuf.Timestamp decide_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Specific detail on the rejection reason (e.g. Scope parser error).
+  string reason = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Why an intake request was rejected.
+enum RejectionReason {
+  // Not set.
+  REJECTION_REASON_UNSPECIFIED = 0;
+
+  // The factory App is not installed on the repository.
+  REJECTION_REASON_APP_NOT_INSTALLED = 1;
+
+  // The issue does not exist, is closed, or is a pull request.
+  REJECTION_REASON_ISSUE_NOT_OPEN = 2;
+
+  // The issue was not created from the factory issue form.
+  REJECTION_REASON_ISSUE_FORM_MISSING = 3;
+
+  // The issue does not carry the opt-in label.
+  REJECTION_REASON_OPT_IN_LABEL_MISSING = 4;
+
+  // The model key reference is not in the allowlist.
+  REJECTION_REASON_MODEL_KEY_NOT_ALLOWED = 5;
+
+  // The limits are inconsistent or exceed the pilot limits.
+  REJECTION_REASON_LIMITS_INVALID = 6;
+
+  // The one-active-item rule or the review queue bound (K) is in force.
+  REJECTION_REASON_CAPACITY = 7;
+
+  // The same repository and issue already has a live item.
+  REJECTION_REASON_DUPLICATE = 8;
+
+  // Another dispatcher (the VPS watcher) owns the issue or its branch.
+  REJECTION_REASON_OWNED_ELSEWHERE = 9;
+
+  // The repository owner has no tenant policy, or its policy is undecided
+  // (an identity or trust field unset, or a commit trailer the factory
+  // cannot render), so no attempt for the issue could be published.
+  REJECTION_REASON_TENANT_POLICY_UNDECIDED = 10;
+}

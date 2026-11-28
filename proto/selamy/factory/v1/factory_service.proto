@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "selamy/factory/v1/intake.proto";
+import "selamy/factory/v1/item.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "FactoryServiceProto";
+option java_package = "dev.selamy.factory.v1";
+
+// FactoryService admits work and retrieves its durable records.
+service FactoryService {
+  // SubmitJob admits an issue under an idempotency key.
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse) {
+    option (google.api.http) = {
+      post: "/v1/items:submitJob"
+      body: "*"
+    };
+  }
+  // InspectJob returns an admitted item's current state.
+  rpc InspectJob(InspectJobRequest) returns (InspectJobResponse) {
+    option (google.api.http) = {
+      post: "/v1/items:inspectJob"
+      body: "*"
+    };
+  }
+  // InspectJobArtifact returns an attempt's retained evidence.
+  rpc InspectJobArtifact(InspectJobArtifactRequest) returns (InspectJobArtifactResponse) {
+    option (google.api.http) = {
+      post: "/v1/items:inspectJobArtifact"
+      body: "*"
+    };
+  }
+}
+
+// SubmitJobRequest identifies one issue and its retry key.
+message SubmitJobRequest {
+  // Caller-generated idempotency key.
+  string request_key = 1 [(google.api.field_behavior) = REQUIRED];
+  // Intake request; credentials are references only.
+  IntakeRequest request = 2 [(google.api.field_behavior) = REQUIRED];
+}
+
+// SubmitJobResponse contains the durable admission decision and item.
+message SubmitJobResponse {
+  // Admission result.
+  IntakeDecision decision = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Admitted item, absent on rejection.
+  Item item = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// InspectJobRequest names an item.
+message InspectJobRequest {
+  // Item resource name.
+  string name = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// InspectJobResponse contains the current item.
+message InspectJobResponse {
+  // Current item record.
+  Item item = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// InspectJobArtifactRequest identifies a retained attempt artifact.
+message InspectJobArtifactRequest {
+  // Artifact resource name.
+  string name = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// InspectJobArtifactResponse contains retained artifact bytes.
+message InspectJobArtifactResponse {
+  // Artifact resource name.
+  string name = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // Artifact content.
+  bytes content = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+}

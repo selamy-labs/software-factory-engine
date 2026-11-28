@@ -1,0 +1,309 @@
+module(
+    name = "software_factory",
+    version = "0.1.0",
+)
+
+# Every dependency below is pinned. Bazel itself is pinned by .bazelversion
+# and the lockfile is enforced (`common --lockfile_mode=error` in .bazelrc).
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+bazel_dep(name = "buildifier_prebuilt", version = "10.1.0")
+
+# Images (//infra/image). rules_distroless 0.11.0 is not in the registry, and
+# 0.9.4 compiles gawk from source. See infra/image/README.md.
+bazel_dep(name = "rules_oci", version = "2.3.0")
+bazel_dep(name = "rules_distroless", version = "0.11.0")
+bazel_dep(name = "rules_pkg", version = "1.2.0")
+
+archive_override(
+    module_name = "rules_distroless",
+    integrity = "sha256-HXS+v4UThakoWDN6zZj2Er6kRliNax6npGQAuxPJpQw=",
+    strip_prefix = "rules_distroless-0.11.0",
+    urls = ["https://github.com/bazel-contrib/rules_distroless/releases/download/v0.11.0/rules_distroless-v0.11.0.tar.gz"],
+)
+
+# Protobuf and API design.
+bazel_dep(name = "protobuf", version = "36.2", repo_name = "com_google_protobuf")
+bazel_dep(name = "googleapis", version = "0.0.0-20260929-28769825", repo_name = "com_google_googleapis")
+bazel_dep(name = "protovalidate", version = "1.2.2")
+bazel_dep(name = "rules_buf", version = "0.5.4")
+
+# Go.
+bazel_dep(name = "rules_go", version = "0.64.2", repo_name = "io_bazel_rules_go")
+bazel_dep(name = "gazelle", version = "0.54.0", repo_name = "bazel_gazelle")
+
+multitool = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")
+multitool.hub(lockfile = "//:multitool.lock.json")
+use_repo(multitool, "multitool")
+
+register_toolchains("@multitool//toolchains:all")
+
+buf = use_extension("@rules_buf//buf:extensions.bzl", "buf")
+buf.toolchains(
+    sha256 = "ca4df0bbe2327eaaca4eda4035b49164b2a7fd47f42345bfa4a126b4c28f1efb",
+    version = "v1.74.0",
+)
+use_repo(buf, "rules_buf_toolchains")
+
+go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.nogo(nogo = "//tools/go:go_quality_nogo")
+go_sdk.download(
+    name = "go_sdk",
+    sdks = {
+        "darwin_arm64": (
+            "go1.26.10.darwin-arm64.tar.gz",
+            "0b5183492292ada170f9b561a834863808dd02edba599e4ad0e89899330020b3",
+        ),
+        "linux_amd64": (
+            "go1.26.10.linux-amd64.tar.gz",
+            "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5",
+        ),
+    },
+    version = "1.26.10",
+)
+use_repo(go_sdk, "go_sdk")
+
+go_deps = use_extension("@bazel_gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_mod = "//:go.mod")
+use_repo(
+    go_deps,
+    "build_buf_gen_go_bufbuild_protovalidate_protocolbuffers_go",
+    "co_honnef_go_tools",
+    "com_connectrpc_connect_v2",
+    "com_github_burntsushi_toml",
+    "com_github_go_git_go_git_v5",
+    "com_github_google_go_containerregistry",
+    "com_github_googleapis_api_linter_v2",
+    "com_github_googleapis_gax_go_v2",
+    "com_github_yuin_goldmark",
+    "com_google_cloud_go_batch",
+    "com_google_cloud_go_storage",
+    "in_gopkg_yaml_v3",
+    "io_opentelemetry_go_otel",
+    "io_opentelemetry_go_otel_exporters_otlp_otlplog_otlploghttp",
+    "io_opentelemetry_go_otel_exporters_otlp_otlpmetric_otlpmetrichttp",
+    "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
+    "io_opentelemetry_go_otel_log",
+    "io_opentelemetry_go_otel_metric",
+    "io_opentelemetry_go_otel_sdk",
+    "io_opentelemetry_go_otel_sdk_log",
+    "io_opentelemetry_go_otel_sdk_metric",
+    "io_opentelemetry_go_otel_trace",
+    "io_opentelemetry_go_proto_otlp",
+    "net_pgregory_rapid",
+    "org_golang_google_api",
+    "org_golang_google_genproto_googleapis_api",
+    "org_golang_google_grpc",
+    "org_golang_google_protobuf",
+    "org_golang_x_tools",
+)
+
+# What the worker image adds to the Debian base, at one dated snapshot. The list
+# is explicit, not transitive, because the closure would add dpkg and debconf;
+# //infra/image:image_test holds it to the image. SHA-256s: MODULE.bazel.lock.
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    gpg_keys = ["//infra/image:keys/debian-archive-keyring.gpg"],
+    suites = ["bookworm"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261031T000000Z"],
+)
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    gpg_keys = ["//infra/image:keys/debian-archive-keyring.gpg"],
+    suites = ["bookworm-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261031T000000Z"],
+)
+apt.install(
+    dependency_set = "worker",
+    include_transitive = False,
+    mergedusr = True,
+    packages = [
+        "binutils",
+        "binutils-common",
+        "binutils-x86-64-linux-gnu",
+        "ca-certificates",
+        "cpp",
+        "cpp-12",
+        "curl",
+        "g++",
+        "g++-12",
+        "gcc",
+        "gcc-12",
+        "git",
+        "git-man",
+        "libasan8",
+        "libatomic1",
+        "libbinutils",
+        "libbrotli1",
+        "libc-dev-bin",
+        "libc6-dev",
+        "libcc1-0",
+        "libcrypt-dev",
+        "libctf-nobfd0",
+        "libctf0",
+        "libcurl3-gnutls",
+        "libcurl4",
+        "liberror-perl",
+        "libexpat1",
+        "libgcc-12-dev",
+        "libgdbm-compat4",
+        "libgdbm6",
+        "libgomp1",
+        "libgprofng0",
+        "libgssapi-krb5-2",
+        "libisl23",
+        "libitm1",
+        "libjansson4",
+        "libk5crypto3",
+        "libkeyutils1",
+        "libkrb5-3",
+        "libkrb5support0",
+        "libldap-2.5-0",
+        "liblsan0",
+        "libmpc3",
+        "libmpfr6",
+        "libncursesw6",
+        "libnghttp2-14",
+        "libnsl-dev",
+        "libnsl2",
+        "libperl5.36",
+        "libpsl5",
+        "libpython3.11-minimal",
+        "libpython3.11-stdlib",
+        "libpython3-stdlib",
+        "libquadmath0",
+        "libreadline8",
+        "librtmp1",
+        "libsasl2-2",
+        "libsasl2-modules-db",
+        "libsqlite3-0",
+        "libssh2-1",
+        "libssl3",
+        "libstdc++-12-dev",
+        "libtirpc-common",
+        "libtirpc-dev",
+        "libtirpc3",
+        "libtsan2",
+        "libubsan1",
+        "linux-libc-dev",
+        "media-types",
+        "openssl",
+        "perl",
+        "perl-modules-5.36",
+        "python3",
+        "python3.11",
+        "python3.11-minimal",
+        "python3-minimal",
+        "readline-common",
+        "rpcsvc-proto",
+    ],
+    suites = [
+        "bookworm",
+        "bookworm-security",
+    ],
+)
+use_repo(apt, "worker")
+
+# The same bases, by multi-architecture index digest, as the Dockerfiles used.
+# Google's mirror serves Docker Hub's bytes, without its pull limits.
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+oci.pull(
+    name = "debian_bookworm_slim",
+    digest = "sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3",
+    image = "mirror.gcr.io/library/debian",
+    platforms = ["linux/amd64"],
+)
+oci.pull(
+    name = "distroless_static_nonroot",
+    digest = "sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab",
+    image = "gcr.io/distroless/static-debian12",
+    platforms = ["linux/amd64"],
+)
+use_repo(oci, "debian_bookworm_slim", "debian_bookworm_slim_linux_amd64", "distroless_static_nonroot", "distroless_static_nonroot_linux_amd64")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_file(
+    name = "bazelisk_linux_amd64",
+    downloaded_file_path = "bazelisk",
+    executable = True,
+    sha256 = "5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992",
+    urls = ["https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-amd64"],
+)
+
+http_archive(
+    name = "opencode_linux_amd64",
+    build_file_content = """exports_files(["opencode"], visibility = ["//visibility:public"])""",
+    sha256 = "55007246858165496ff85ba1c2b648f7421e8e2013bf4189a680c9ff8e699d17",
+    urls = ["https://github.com/sst/opencode/releases/download/v1.18.30/opencode-linux-x64.tar.gz"],
+)
+
+# Selective MIT adoption; provenance: //web:PROVENANCE.md.
+bazel_dep(name = "aspect_rules_js", version = "3.5.1")
+bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+bazel_dep(name = "rules_nodejs", version = "6.7.6")
+
+node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+node.toolchain(
+    node_repositories = {
+        "24.22.0-darwin_arm64": ("node-v24.22.0-darwin-arm64.tar.xz", "node-v24.22.0-darwin-arm64", "75ddfb875bbd868ebe57536f4442225f54dd10f6d2178dd439de869a5c648dc3"),
+        "24.22.0-linux_amd64": ("node-v24.22.0-linux-x64.tar.xz", "node-v24.22.0-linux-x64", "cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008"),
+        "24.22.0-linux_arm64": ("node-v24.22.0-linux-arm64.tar.xz", "node-v24.22.0-linux-arm64", "fef00bb4d36e1c50104a9775a10359beee98f162b4104dd12472c75065c6a143"),
+    },
+    node_version = "24.22.0",
+)
+
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+npm.npm_translate_lock(
+    name = "npm",
+    pnpm_lock = "//:pnpm-lock.yaml",
+)
+use_repo(npm, "npm")
+
+pnpm = use_extension("@aspect_rules_js//npm:extensions.bzl", "pnpm")
+use_repo(pnpm, "pnpm")
+
+typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
+typescript.deps(version_from = "//:package.json")
+use_repo(typescript, "npm_typescript")
+
+# Reuse MODULE's existing http_archive rule binding if present.
+http_archive(
+    name = "chrome_headless_shell",
+    build_file_content = """exports_files(["chrome-headless-shell"])
+filegroup(name = "files", srcs = glob(["**"]), visibility = ["//visibility:public"])
+""",
+    sha256 = "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
+    strip_prefix = "chrome-headless-shell-linux64",
+    urls = ["https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip"],
+)
+
+# Playwright 1.64.1 records VP8 through the same pinned Linux encoder as its browser suite.
+http_archive(
+    name = "playwright_video_encoder",
+    build_file_content = 'exports_files(["ffmpeg-linux", "COPYING.LGPLv2.1"])',
+    sha256 = "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+    urls = ["https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip"],
+)
+
+browser_libs = use_repo_rule("//tools/web/browser:defs.bzl", "browser_libs")
+
+browser_libs(name = "browser_libs")
+
+# rules_js 3.5.1 filters compiled JS against the TS-source manifest before
+# remapping, yielding zero/empty TypeScript coverage. Preserve the same manifest
+# and apply it after source-map resolution; no source is excluded.
+single_version_override(
+    module_name = "aspect_rules_js",
+    patch_strip = 1,
+    patches = ["//tools/web:rules_js_coverage.patch"],
+)

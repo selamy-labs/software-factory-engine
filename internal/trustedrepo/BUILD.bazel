@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "trustedrepo",
+    srcs = ["trustedrepo.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/trustedrepo",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//internal/credentials",
+        "//internal/procrun",
+        "//internal/runner",
+    ],
+)
+
+go_test(
+    name = "trustedrepo_test",
+    srcs = ["trustedrepo_test.go"],
+    embed = [":trustedrepo"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

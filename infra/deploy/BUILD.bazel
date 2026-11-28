@@ -1,0 +1,8 @@
+# Offline Cloud Build contract examples and the paused manifest fixture.
+exports_files([
+    "README.md",
+    "cloudbuild-build.yaml.example",
+    "cloudbuild.bazelrc",
+    "cloudbuild-plan.yaml.example",
+    "release.json",
+])

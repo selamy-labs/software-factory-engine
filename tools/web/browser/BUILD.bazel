@@ -1,0 +1,14 @@
+load(":defs.bzl", "browser_tree")
+
+browser_tree(
+    name = "browser",
+    testonly = True,
+    browser = "@chrome_headless_shell//:files",
+    executable = "@chrome_headless_shell//:chrome-headless-shell",
+    ffmpeg = "@playwright_video_encoder//:ffmpeg-linux",
+    ffmpeg_license = "@playwright_video_encoder//:COPYING.LGPLv2.1",
+    font_config = "fonts.conf",
+    fonts = "@browser_libs//:fonts",
+    libs = "@browser_libs//:libs",
+    visibility = ["//web/e2e:__pkg__"],
+)

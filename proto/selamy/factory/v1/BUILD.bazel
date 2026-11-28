@@ -1,0 +1,98 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
+load("@npm//:@bufbuild/protoc-gen-es/package_json.bzl", protoc_gen_es = "bin")
+load("//tools/proto:defs.bzl", "factory_generate")
+
+exports_files(["README.md"])
+
+proto_library(
+    name = "factory_proto",
+    srcs = [
+        "board_service.proto",
+        "factory_service.proto",
+        "feedback.proto",
+        "intake.proto",
+        "item.proto",
+        "job.proto",
+        "operating.proto",
+        "pilot.proto",
+        "review.proto",
+    ],
+    strip_import_prefix = "/proto",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_google_googleapis//google/api:annotations_proto",
+        "@com_google_googleapis//google/api:client_proto",
+        "@com_google_googleapis//google/api:field_behavior_proto",
+        "@com_google_googleapis//google/api:resource_proto",
+        "@com_google_protobuf//:duration_proto",
+        "@com_google_protobuf//:timestamp_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+go_proto_library(
+    name = "factory_go_proto",
+    compilers = ["@io_bazel_rules_go//proto:go_grpc"],
+    importpath = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1",
+    proto = ":factory_proto",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@build_buf_gen_go_bufbuild_protovalidate_protocolbuffers_go//buf/validate",
+        "@org_golang_google_genproto_googleapis_api//annotations",
+    ],
+)
+
+factory_generate(
+    name = "board_connect_gen",
+    outs = ["factoryv1connect/board_service.connect.go"],
+    generated_paths = ["selamy/factory/v1/factoryv1connect/board_service.connect.go"],
+    opts = ["paths=source_relative"],
+    plugin = "@com_connectrpc_connect_v2//cmd/protoc-gen-connect-go",
+    proto = ":factory_proto",
+    schemas = ["selamy/factory/v1/board_service.proto"],
+)
+
+go_library(
+    name = "board_connect_go",
+    srcs = [
+        "factoryv1connect/doc.go",
+        ":board_connect_gen",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1/factoryv1connect",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":factory_go_proto",
+        "@com_connectrpc_connect_v2//:connect",
+    ],
+)
+
+protoc_gen_es.protoc_gen_es_binary(name = "protoc_gen_es")
+
+factory_generate(
+    name = "board_ts_gen",
+    outs = ["board_service_pb.ts"],
+    generated_paths = ["selamy/factory/v1/board_service_pb.ts"],
+    opts = [
+        "import_extension=js",
+        "target=ts",
+    ],
+    plugin = ":protoc_gen_es",
+    proto = ":factory_proto",
+    schemas = ["selamy/factory/v1/board_service.proto"],
+)
+
+ts_project(
+    name = "board_ts",
+    srcs = [":board_ts_gen"],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = "//:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:node_modules/@bufbuild/protobuf",
+        "//proto/google/api:annotations_ts",
+    ],
+)

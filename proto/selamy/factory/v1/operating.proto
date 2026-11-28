@@ -1,0 +1,129 @@
+syntax = "proto3";
+package selamy.factory.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "OperatingProto";
+option java_package = "dev.selamy.factory.v1";
+
+// Private configuration consumed by the read-only Core board.
+message BoardConfig {
+  // Private durable Core directory.
+  string state_directory = 1;
+  // Numeric loopback address; defaults to 127.0.0.1:8787.
+  string listen_address = 2;
+  // IANA timezone for the Done today column.
+  string time_zone = 3;
+  // Refresh interval in seconds, between 30 and 300.
+  google.protobuf.Duration refresh_interval = 4;
+  // Collection interval in seconds, between 60 and 3600.
+  google.protobuf.Duration collection_interval = 5;
+  // Explicit bounded repository sources.
+  repeated BoardRepository repositories = 6;
+  // Private protobuf JSON WorkerObservations file.
+  string worker_source = 7;
+}
+
+// One approved GitHub observation source.
+message BoardRepository {
+  // GitHub owner/repository.
+  string repository = 1;
+  // Branch whose ancestry binds completed work.
+  string main_branch = 2;
+  // Required check-run names; empty is invalid.
+  repeated string required_checks = 3;
+  // Optional issue opt-in label.
+  string label = 4;
+}
+
+// Durable operating hold. No automated release is implemented.
+message OperatingControl {
+  // Operating mode; absent or unknown modes never permit work.
+  enum Mode {
+    // No release decision exists; new work is held.
+    MODE_UNSPECIFIED = 0;
+    // New work is explicitly held.
+    MODE_PAUSED = 1;
+    // Explicit operator release; this board cannot set this mode.
+    MODE_RELEASED = 2;
+  }
+  // Explicit operator mode.
+  Mode mode = 1;
+  // Operator reason.
+  string reason = 2;
+}
+
+// Private worker input, produced by the existing fleet observer.
+message WorkerObservations {
+  // Individual observed assignments, not execution authority.
+  repeated WorkerObservation workers = 1;
+}
+
+// Heartbeat bound to one issue assignment.
+message WorkerObservation {
+  // Worker display identifier.
+  string worker_id = 1;
+  // GitHub owner/repository.
+  string repository = 2;
+  // Assigned issue number.
+  int64 issue_number = 3;
+  // Last observed heartbeat.
+  google.protobuf.Timestamp heartbeat_time = 4;
+  // Informational execution status.
+  string status = 5;
+}
+
+// Persisted read model; never authorizes execution.
+message BoardSnapshot {
+  // Last completed collection attempt.
+  google.protobuf.Timestamp collection_time = 1;
+  // Independent repository observations retain their own freshness.
+  repeated RepositoryObservation repositories = 2;
+  // Last valid worker observations.
+  WorkerObservations workers = 3;
+  // Sanitized source error, empty only on success.
+  string worker_error = 4;
+}
+
+// One source's last evidence and refresh outcome.
+message RepositoryObservation {
+  // Approved repository.
+  string repository = 1;
+  // Last successful collection.
+  google.protobuf.Timestamp observation_time = 2;
+  // Sanitized source error.
+  string error = 3;
+  // Issue/PR projection.
+  repeated BoardItem items = 4;
+}
+
+// Display facts verified by the collector.
+message BoardItem {
+  // Stable repository-scoped issue or PR identity.
+  string key = 1;
+  // Escaped display text.
+  string title = 2;
+  // Approved HTTPS evidence URL.
+  string url = 3;
+  // Associated issue number, when known.
+  int64 issue_number = 4;
+  // PR number, when applicable.
+  int64 pull_request_number = 5;
+  // Whether the PR is merged.
+  bool merged = 6;
+  // Verified merge timestamp.
+  google.protobuf.Timestamp merge_time = 7;
+  // Merge commit SHA.
+  string merge_sha = 8;
+  // Observed main commit SHA.
+  string main_sha = 9;
+  // Merge commit is verified in observed main ancestry.
+  bool main_bound = 10;
+  // All configured required checks succeeded on merge_sha.
+  bool required_checks_succeeded = 11;
+  // Display status, never state-machine authority.
+  string status = 12;
+}

@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "media_lib",
+    srcs = [
+        "compose.go",
+        "draw.go",
+        "font.go",
+        "media.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/demo-recording/media",
+    visibility = ["//tools/demo-recording:__pkg__"],
+)
+
+go_binary(
+    name = "media",
+    embed = [":media_lib"],
+    visibility = [
+        "//tools/demo-recording:__pkg__",
+        "//visibility:public",
+    ],
+)
+
+go_test(
+    name = "media_test",
+    srcs = ["media_test.go"],
+    embed = [":media_lib"],
+)

@@ -1,0 +1,11 @@
+{
+  "name": "standard-v1",
+  "machine_type": "e2-standard-4",
+  "boot_disk_gb": 50,
+  "queue_bound": "1800s",
+  "run_bound": "3600s",
+  "max_retry_count": 0,
+  "region": "us-central1",
+  "network": "example-factory-workers",
+  "subnet": "example-factory-workers-us-central1"
+}

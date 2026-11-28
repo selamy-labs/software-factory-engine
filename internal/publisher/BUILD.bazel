@@ -1,0 +1,97 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "publisher",
+    srcs = [
+        "converge.go",
+        "decline.go",
+        "issue.go",
+        "lease.go",
+        "policy.go",
+        "publish.go",
+        "publisher.go",
+        "receipt.go",
+        "verify.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/publisher",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/credentials",
+        "//internal/feedback",
+        "//internal/fixture",
+        "//internal/github",
+        "//internal/intake",
+        "//internal/protocol",
+        "//internal/review",
+        "//internal/store",
+        "//internal/telemetry",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_go_git_go_git_v5//plumbing",
+        "@com_github_go_git_go_git_v5//plumbing/filemode",
+        "@com_github_go_git_go_git_v5//plumbing/format/packfile",
+        "@com_github_go_git_go_git_v5//plumbing/object",
+        "@com_github_go_git_go_git_v5//storage/memory",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+# The simulated fault suite over the store and GitHub fakes (F02, F04,
+# F05, F08, F15, F18, F19, F21, F24, F25, F27, F28, F29, F34, F37) with A1, A2, A3,
+# A7 and A8 asserted after every test, the rapid property over interleaved
+# passes, CI conclusions and feedback events, and the table tests of Verify,
+# the policy parser and the scope parser.
+go_test(
+    name = "publisher_test",
+    srcs = [
+        "closed_test.go",
+        "decline_test.go",
+        "issue_test.go",
+        "manifest_generation_test.go",
+        "publish_retry_test.go",
+        "publisher_test.go",
+        "receipt_test.go",
+        "recovery_identity_test.go",
+        "tenant_partner_test.go",
+        "verify_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    data = [
+        "//infra/profiles:tenants/example-partner.json",
+        "//infra/profiles:tenants/example-org.json",
+    ],
+    deps = [
+        ":publisher",
+        "//internal/credentials",
+        "//internal/feedback",
+        "//internal/fixture",
+        "//internal/github",
+        "//internal/intake",
+        "//internal/protocol",
+        "//internal/review",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_go_git_go_git_v5//plumbing",
+        "@com_github_go_git_go_git_v5//plumbing/filemode",
+        "@com_github_go_git_go_git_v5//plumbing/format/packfile",
+        "@com_github_go_git_go_git_v5//plumbing/object",
+        "@com_github_go_git_go_git_v5//plumbing/storer",
+        "@com_github_go_git_go_git_v5//storage/memory",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,10 @@
+Software Factory Engine
+Copyright 2026 Sélamy Labs
+
+The browser foundation includes material adapted from Bazel Protobuf BFF
+Template under the MIT License. See web/LICENSE.bff-template and
+web/PROVENANCE.md for the original notice and the scope of that material.
+
+The build uses separately licensed tools and libraries identified by
+its dependency manifests. The web bundle includes the browser foundation's
+MIT attribution.

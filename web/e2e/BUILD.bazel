@@ -1,0 +1,83 @@
+load("@npm//:@playwright/test/package_json.bzl", playwright = "bin")
+
+playwright.playwright_test(
+    name = "board_e2e_test",
+    size = "medium",
+    args = [
+        "test",
+        "--config",
+        "web/e2e/playwright.config.mjs",
+    ],
+    data = [
+        "board.spec.mjs",
+        "coverage.mjs",
+        "playwright.config.mjs",
+        "stack.mjs",
+        "//:node_modules/@playwright/test",
+        "//:node_modules/istanbul-lib-coverage",
+        "//:node_modules/istanbul-lib-report",
+        "//:node_modules/istanbul-reports",
+        "//:node_modules/v8-to-istanbul",
+        "//bff/testfixture",
+        "//tools/web/browser",
+        "//web/app:dist",
+    ],
+    env = {
+        "BFF_BIN": "$(rootpath //bff/testfixture)",
+        "BROWSER_DIR": "$(rootpath //tools/web/browser:browser)",
+        "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath //tools/web/browser:browser)",
+        "WEB_DIST": "$(rootpath //web/app:dist)",
+    },
+)
+
+playwright.playwright_test(
+    name = "film_scenes_test",
+    size = "medium",
+    args = [
+        "test",
+        "--config",
+        "web/e2e/film_scenes.config.mjs",
+    ],
+    data = [
+        "film_scenes.config.mjs",
+        "film_scenes.spec.mjs",
+        "stack.mjs",
+        "//:node_modules/@playwright/test",
+        "//bff/testfixture",
+        "//tools/web/browser",
+        "//web/app:dist",
+    ],
+    env = {
+        "BFF_BIN": "$(rootpath //bff/testfixture)",
+        "BROWSER_DIR": "$(rootpath //tools/web/browser:browser)",
+        "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath //tools/web/browser:browser)",
+        "WEB_DIST": "$(rootpath //web/app:dist)",
+    },
+    tags = ["manual"],
+)
+
+playwright.playwright_test(
+    name = "hosted_story_test",
+    size = "medium",
+    args = [
+        "test",
+        "--config",
+        "web/e2e/hosted_story.config.mjs",
+    ],
+    data = [
+        "hosted_story.config.mjs",
+        "hosted_story.spec.mjs",
+        "stack.mjs",
+        "//:node_modules/@playwright/test",
+        "//bff/testfixture",
+        "//tools/web/browser",
+        "//web/app:dist",
+    ],
+    env = {
+        "BFF_BIN": "$(rootpath //bff/testfixture)",
+        "BROWSER_DIR": "$(rootpath //tools/web/browser:browser)",
+        "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath //tools/web/browser:browser)",
+        "WEB_DIST": "$(rootpath //web/app:dist)",
+    },
+    tags = ["manual"],
+)

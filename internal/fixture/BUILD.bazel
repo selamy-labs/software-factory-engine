@@ -1,0 +1,55 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "fixture",
+    srcs = [
+        "commit.go",
+        "critic.go",
+        "git.go",
+        "identity.go",
+        "scope.go",
+        "work.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/fixture",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/review",
+        "//internal/trustedrepo",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//text",
+    ],
+)
+
+# The tests run real `git` (from the fixed action PATH) in temporary
+# repositories with no user or system configuration, so a host's gpgsign or
+# hooks never reach them; the critic's manifests are checked against
+# review.ValidateManifest, the controller's own gate.
+go_test(
+    name = "fixture_test",
+    srcs = [
+        "critic_test.go",
+        "fixture_test.go",
+        "scope_test.go",
+    ],
+    args = ["-rapid.seed=336"],
+    deps = [
+        ":fixture",
+        "//internal/review",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,39 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+# CI efficiency rules for .github/workflows: explicit job timeouts, a reviewed
+# allowlist of concurrency/cancel-in-progress forms that cancel only
+# superseded pull_request runs (never protected, deployment or reusable-call
+# paths), and a reason for a full matrix. Run by the `workflow-efficiency`
+# gate of //tools/quality:check (the prek workflow-policy hook and CI
+# `Check catalogue`), against //tools/quality:workflow_policy_baseline.txt.
+go_library(
+    name = "workflow_policy_lib",
+    srcs = [
+        "main.go",
+        "policy.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/quality/workflow_policy",
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)
+
+go_binary(
+    name = "workflow_policy",
+    embed = [":workflow_policy_lib"],
+    visibility = ["//tools/quality:__pkg__"],
+)
+
+go_test(
+    name = "workflow_policy_test",
+    size = "small",
+    srcs = ["policy_test.go"],
+    args = ["-rapid.seed=336"],
+    data = [
+        "//:workflows",
+        "//tools/quality:workflow_policy_baseline.txt",
+    ],
+    embed = [":workflow_policy_lib"],
+    deps = [
+        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)

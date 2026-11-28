@@ -1,0 +1,47 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("//tools/proto:defs.bzl", "asset_directory")
+
+go_library(
+    name = "factoryboard_lib",
+    srcs = [
+        "assets.go",
+        "github.go",
+        "main.go",
+    ],
+    embedsrcs = [":static"],
+    importpath = "github.com/selamy-labs/software-factory-engine/cmd/factoryboard",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//bff",
+        "//core",
+        "//internal/board",
+        "//internal/procrun",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_binary(
+    name = "factoryboard",
+    embed = [":factoryboard_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "factoryboard_test",
+    srcs = ["main_test.go"],
+    embed = [":factoryboard_lib"],
+    deps = [
+        "//core",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+asset_directory(
+    name = "static",
+    src = "//web/app:dist",
+)

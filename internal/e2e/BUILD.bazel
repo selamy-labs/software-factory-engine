@@ -1,0 +1,62 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+
+exports_files(["README.md"])
+
+# The simulated end-to-end acceptance test (T030, evidence class
+# `simulated`): the fixture item from intake to a verified PR (M1) and the
+# approved merge (M2) through the real packages and the real //cmd/launcher
+# binary, executed per Batch job; only GCS, Batch, GitHub and CI are fakes.
+# The test needs the host `git` (as //internal/fixture's tests do).
+go_test(
+    name = "e2e_test",
+    size = "medium",
+    srcs = [
+        "closed_test.go",
+        "dryrun_test.go",
+        "e2e_test.go",
+        "harness_test.go",
+        "identity_test.go",
+        "moved_test.go",
+        "publish_retry_test.go",
+        "remediation_test.go",
+        "telemetry_handoff_test.go",
+    ],
+    data = [
+        "//:specs/002-single-worker-batch-pilot/fixture-task.md",
+        "//:specs/002-single-worker-batch-pilot/spec.md",
+        "//cmd/launcher",
+        "//infra/profiles:standard-v1.json",
+        "//infra/profiles:tenants/example-partner.json",
+        "//infra/profiles:tenants/example-org.json",
+        "@go_sdk//:bin/gofmt",
+        "@multitool//tools/prek",
+    ],
+    env = {
+        "FACTORY_E2E_LAUNCHER": "$(rootpath //cmd/launcher)",
+        "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
+        "PREK": "$(rootpath @multitool//tools/prek)",
+    },
+    deps = [
+        "//internal/batch",
+        "//internal/controller",
+        "//internal/credentials",
+        "//internal/feedback",
+        "//internal/fixture",
+        "//internal/github",
+        "//internal/intake",
+        "//internal/publisher",
+        "//internal/review",
+        "//internal/runner",
+        "//internal/store",
+        "//internal/telemetry",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "//tools/deploy",
+        "@com_github_go_git_go_git_v5//plumbing",
+        "@com_github_go_git_go_git_v5//plumbing/filemode",
+        "@com_github_go_git_go_git_v5//plumbing/object",
+        "@com_github_go_git_go_git_v5//storage/memory",
+        "@io_opentelemetry_go_proto_otlp//collector/trace/v1:trace",
+        "@io_opentelemetry_go_proto_otlp//trace/v1:trace",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

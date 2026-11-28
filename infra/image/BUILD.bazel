@@ -1,0 +1,396 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+load("@rules_distroless//apt:defs.bzl", "dpkg_statusd")
+load("@rules_distroless//distroless:defs.bzl", "cacerts", "flatten")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load", "oci_push")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_mkdirs")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Every target that reaches a Debian package or a base image is `manual`, so
+# `bazel test //...` stays inside the egress a worker has (contracts/job.md). CI
+# proves that with a query and selects image_test by name; factory-build too.
+_MANUAL = ["manual"]
+
+exports_files([
+    "keys/debian-archive-keyring.gpg",
+    "worker/smoke.sh",
+])
+
+# The review rubric, at its repository path, in both service images.
+pkg_tar(
+    name = "rubric_layer",
+    extension = "tar.gz",
+    files = {"//:specs/002-single-worker-batch-pilot/rubric.md": "/specs/002-single-worker-batch-pilot/rubric.md"},
+    mode = "0444",
+)
+
+pkg_tar(
+    name = "controller_binary_layer",
+    extension = "tar.gz",
+    files = {"//cmd/controller": "/controller"},
+    mode = "0755",
+)
+
+pkg_tar(
+    name = "publisher_binary_layer",
+    extension = "tar.gz",
+    files = {"//cmd/publisher": "/publisher"},
+    mode = "0755",
+)
+
+oci_image(
+    name = "controller_image",
+    base = "@distroless_static_nonroot_linux_amd64",
+    entrypoint = ["/controller"],
+    tags = _MANUAL,
+    tars = [
+        ":controller_binary_layer",
+        "//infra/profiles:job_profile_layer",
+        "//infra/profiles:tenants_layer",
+        ":rubric_layer",
+    ],
+    user = "65532:65532",
+)
+
+oci_image(
+    name = "publisher_image",
+    base = "@distroless_static_nonroot_linux_amd64",
+    entrypoint = ["/publisher"],
+    tags = _MANUAL,
+    tars = [
+        ":publisher_binary_layer",
+        "//infra/profiles:tenants_layer",
+        ":rubric_layer",
+    ],
+    user = "65532:65532",
+)
+
+# Every package MODULE.bazel adds to the base image. Scanners read the base
+# image's dpkg status file and this status.d; image_test holds this list to the
+# locked set. `@worker//:flat` is not used: its status file would replace the
+# base's and hide the 88 base packages.
+WORKER_PACKAGES = [
+    "binutils",
+    "binutils-common",
+    "binutils-x86-64-linux-gnu",
+    "ca-certificates",
+    "cpp",
+    "cpp-12",
+    "curl",
+    "g++",
+    "g++-12",
+    "gcc",
+    "gcc-12",
+    "git",
+    "git-man",
+    "libasan8",
+    "libatomic1",
+    "libbinutils",
+    "libbrotli1",
+    "libc-dev-bin",
+    "libc6-dev",
+    "libcc1-0",
+    "libcrypt-dev",
+    "libctf-nobfd0",
+    "libctf0",
+    "libcurl3-gnutls",
+    "libcurl4",
+    "liberror-perl",
+    "libexpat1",
+    "libgcc-12-dev",
+    "libgdbm-compat4",
+    "libgdbm6",
+    "libgomp1",
+    "libgprofng0",
+    "libgssapi-krb5-2",
+    "libisl23",
+    "libitm1",
+    "libjansson4",
+    "libk5crypto3",
+    "libkeyutils1",
+    "libkrb5-3",
+    "libkrb5support0",
+    "libldap-2.5-0",
+    "liblsan0",
+    "libmpc3",
+    "libmpfr6",
+    "libncursesw6",
+    "libnghttp2-14",
+    "libnsl-dev",
+    "libnsl2",
+    "libperl5.36",
+    "libpsl5",
+    "libpython3-stdlib",
+    "libpython3.11-minimal",
+    "libpython3.11-stdlib",
+    "libquadmath0",
+    "libreadline8",
+    "librtmp1",
+    "libsasl2-2",
+    "libsasl2-modules-db",
+    "libsqlite3-0",
+    "libssh2-1",
+    "libssl3",
+    "libstdc++-12-dev",
+    "libtirpc-common",
+    "libtirpc-dev",
+    "libtirpc3",
+    "libtsan2",
+    "libubsan1",
+    "linux-libc-dev",
+    "media-types",
+    "openssl",
+    "perl",
+    "perl-modules-5.36",
+    "python3",
+    "python3-minimal",
+    "python3.11",
+    "python3.11-minimal",
+    "readline-common",
+    "rpcsvc-proto",
+]
+
+[dpkg_statusd(
+    name = "status_" + package,
+    package_name = package,
+    control = "@worker//{}:control".format(package),
+    tags = _MANUAL,
+) for package in WORKER_PACKAGES]
+
+flatten(
+    name = "worker_packages_layer",
+    compress = "gzip",
+    deduplicate = True,
+    tags = _MANUAL,
+    tars = ["@worker//:packages"] + [":status_" + package for package in WORKER_PACKAGES],
+)
+
+cacerts(
+    name = "cacerts",
+    package = "@worker//ca-certificates:data",
+    tags = _MANUAL,
+)
+
+# Named so that `/home` stays root-owned: otherwise the attributes below reach
+# the implicit parent too.
+pkg_mkdirs(
+    name = "worker_home_parent",
+    attributes = pkg_attributes(
+        gid = 0,
+        group = "root",
+        mode = "0755",
+        uid = 0,
+        user = "root",
+    ),
+    dirs = ["/home"],
+)
+
+pkg_mkdirs(
+    name = "worker_home",
+    attributes = pkg_attributes(
+        gid = 65532,
+        group = "nonroot",
+        mode = "0755",
+        uid = 65532,
+        user = "nonroot",
+    ),
+    dirs = ["/home/nonroot"],
+)
+
+# bazelisk and OpenCode are pinned by SHA-256 in MODULE.bazel. The links are
+# what the maintainer scripts of gcc, g++ and cpp do under apt; `cert.pem` gives
+# OpenSSL a default bundle now that no hashed directory is generated.
+pkg_tar(
+    name = "worker_tools_layer",
+    srcs = [
+        ":worker_home",
+        ":worker_home_parent",
+    ],
+    extension = "tar.gz",
+    files = {
+        "worker/entrypoint.sh": "/usr/local/bin/entrypoint",
+        "worker/group": "/etc/group",
+        "worker/passwd": "/etc/passwd",
+        "//cmd/launcher": "/usr/local/bin/launcher",
+        "@bazelisk_linux_amd64//file": "/usr/local/bin/bazelisk",
+        "@multitool//tools/prek": "/usr/local/bin/prek",
+        "@opencode_linux_amd64//:opencode": "/usr/local/bin/opencode",
+    },
+    mode = "0755",
+    modes = {
+        "/etc/group": "0644",
+        "/etc/passwd": "0644",
+    },
+    symlinks = {
+        "/etc/alternatives/c++": "/usr/bin/g++",
+        "/etc/alternatives/c89": "/usr/bin/c89-gcc",
+        "/etc/alternatives/c99": "/usr/bin/c99-gcc",
+        "/etc/alternatives/cc": "/usr/bin/gcc",
+        "/etc/alternatives/cpp": "/usr/bin/cpp",
+        "/usr/bin/c++": "/etc/alternatives/c++",
+        "/usr/bin/c89": "/etc/alternatives/c89",
+        "/usr/bin/c99": "/etc/alternatives/c99",
+        "/usr/bin/cc": "/etc/alternatives/cc",
+        "/usr/lib/cpp": "/etc/alternatives/cpp",
+        "/usr/lib/ssl/cert.pem": "/etc/ssl/certs/ca-certificates.crt",
+        "/usr/local/bin/bazel": "bazelisk",
+    },
+)
+
+# OCI whiteouts: at run time the base image's package manager is gone, from
+# /usr/bin, /usr/sbin and /usr/lib. image_test lists the same names.
+pkg_tar(
+    name = "worker_no_package_manager_layer",
+    empty_files = ["/usr/bin/.wh." + name for name in [
+        "apt",
+        "apt-cache",
+        "apt-cdrom",
+        "apt-config",
+        "apt-get",
+        "apt-key",
+        "apt-mark",
+        "dpkg",
+        "dpkg-deb",
+        "dpkg-divert",
+        "dpkg-maintscript-helper",
+        "dpkg-query",
+        "dpkg-realpath",
+        "dpkg-split",
+        "dpkg-statoverride",
+        "dpkg-trigger",
+        "update-alternatives",
+    ]] + ["/usr/sbin/.wh." + name for name in [
+        "dpkg-fsys-usrunmess",
+        "dpkg-preconfigure",
+        "dpkg-reconfigure",
+    ]] + ["/usr/lib/.wh.apt"],
+    extension = "tar.gz",
+)
+
+oci_image(
+    name = "worker_image",
+    base = "@debian_bookworm_slim_linux_amd64",
+    entrypoint = ["/usr/local/bin/entrypoint"],
+    env = {
+        "HOME": "/home/nonroot",
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "USER": "nonroot",
+    },
+    tags = _MANUAL,
+    tars = [
+        ":worker_packages_layer",
+        ":cacerts",
+        ":worker_tools_layer",
+        ":worker_no_package_manager_layer",
+    ],
+    user = "65532:65532",
+    workdir = "/home/nonroot",
+)
+
+filegroup(
+    name = "images",
+    srcs = [
+        ":controller_image",
+        ":publisher_image",
+        ":worker_image",
+    ],
+    tags = _MANUAL,
+    visibility = ["//:__subpackages__"],
+)
+
+# The manifest digest of each image; infra/deploy/cloudbuild-build.yaml.example refuses
+# a registry digest that differs from these.
+filegroup(
+    name = "digests",
+    srcs = [
+        ":controller_image.digest",
+        ":publisher_image.digest",
+        ":worker_image.digest",
+    ],
+    tags = _MANUAL,
+)
+
+# Only for the pre-push smoke run: a tarball `docker load` accepts. Nothing
+# about this image is built by Docker.
+oci_load(
+    name = "worker_load",
+    image = ":worker_image",
+    repo_tags = ["factory-worker:smoke"],
+    tags = _MANUAL,
+)
+
+filegroup(
+    name = "worker_tarball",
+    srcs = [":worker_load"],
+    output_group = "tarball",
+    tags = _MANUAL,
+)
+
+# No repository is set here, so a bare `bazel run` refuses before contacting
+# anything. infra/deploy/cloudbuild-build.yaml.example supplies --repository and --tag.
+[oci_push(
+    name = "push_" + name,
+    image = ":" + name + "_image",
+    tags = _MANUAL,
+) for name in [
+    "controller",
+    "publisher",
+    "worker",
+]]
+
+sh_test(
+    name = "smoke_verdict_test",
+    srcs = ["worker/smoke_verdict_test.sh"],
+    args = [
+        "$(rootpath worker/smoke.sh)",
+        "$(rootpath //cmd/launcher)",
+        "$(rootpath worker/entrypoint.sh)",
+    ],
+    data = [
+        "worker/entrypoint.sh",
+        "worker/smoke.sh",
+        "//cmd/launcher",
+    ],
+)
+
+go_test(
+    name = "image_test",
+    size = "large",
+    srcs = ["image_test.go"],
+    data = [
+        "worker/entrypoint.sh",
+        ":controller_image",
+        ":publisher_image",
+        ":push_controller",
+        ":push_publisher",
+        ":push_worker",
+        ":worker_image",
+        "//:MODULE.bazel",
+        "//:MODULE.bazel.lock",
+        "//:specs/002-single-worker-batch-pilot/rubric.md",
+        "//cmd/controller",
+        "//cmd/launcher",
+        "//cmd/publisher",
+        "//infra/profiles:model-keys.json",
+        "//infra/profiles:standard-v1.json",
+        "//infra/profiles:tenants/example-partner.json",
+        "//infra/profiles:tenants/example-org.json",
+        "@bazelisk_linux_amd64//file",
+        "@debian_bookworm_slim_linux_amd64",
+        "@distroless_static_nonroot_linux_amd64",
+        "@multitool//tools/prek",
+        "@opencode_linux_amd64//:opencode",
+    ],
+    env = {
+        "BAZELISK": "$(rlocationpath @bazelisk_linux_amd64//file)",
+        "CONTROLLER_BINARY": "$(rlocationpath //cmd/controller)",
+        "DEBIAN_BASE": "$(rlocationpath @debian_bookworm_slim_linux_amd64)",
+        "DISTROLESS_BASE": "$(rlocationpath @distroless_static_nonroot_linux_amd64)",
+        "LAUNCHER_BINARY": "$(rlocationpath //cmd/launcher)",
+        "OPENCODE": "$(rlocationpath @opencode_linux_amd64//:opencode)",
+        "PREK": "$(rlocationpath @multitool//tools/prek)",
+        "PUBLISHER_BINARY": "$(rlocationpath //cmd/publisher)",
+    },
+    tags = _MANUAL,
+    deps = ["//tools/deploy/ociimage"],
+)

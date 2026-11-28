@@ -1,0 +1,30 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "procrun",
+    srcs = [
+        "cgroup.go",
+        "procrun.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/internal/procrun",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "procrun_test",
+    srcs = [
+        "cgroup_test.go",
+        "procrun_test.go",
+    ],
+    data = ["procrun.go"],
+    embed = [":procrun"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

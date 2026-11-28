@@ -1,0 +1,23 @@
+{
+  "owner": "example-partner",
+  "publisher_app": "example-publisher",
+  "billing_secret": {
+    "secret": "projects/example-factory/secrets/example-model-parent"
+  },
+  "commit_trailers": [
+    "Factory-Item",
+    "Factory-Attempt",
+    "Co-Authored-By"
+  ],
+  "commit_author": {
+    "name": "",
+    "email": ""
+  },
+  "co_authored_by": "Example Partner Assistant",
+  "critic_comment_identity": "example-critic",
+  "operator_accounts": [
+    "example-operator"
+  ],
+  "ci_check_name": "example-partner-ci",
+  "ci_app_id": 123456
+}

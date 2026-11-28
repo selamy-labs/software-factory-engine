@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "complexity_lib",
+    srcs = [
+        "complexity.go",
+        "main.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/quality/complexity",
+    visibility = ["//:__subpackages__"],
+)
+
+go_binary(
+    name = "complexity",
+    embed = [":complexity_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "complexity_test",
+    srcs = ["complexity_test.go"],
+    embed = [":complexity_lib"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,93 @@
+# Offline contract example. A live deployment requires private configuration.
+# Plan the pinned infrastructure checkout and save the plan, its review JSON, and its input binding.
+substitutions:
+  _REGION: us-central1
+  _ARTIFACTS_BUCKET: factory-artifacts.example.invalid
+  _STATE_BUCKET: factory-state.example.invalid
+  _STATE_PREFIX: factory/runtime
+  _INFRA_CONNECTION: example-connection
+  _INFRA_REPOSITORY: example-infrastructure
+  _INFRA_GITHUB_REPOSITORY: REPLACE_ME
+  _INFRA_ROOT: examples/runtime
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1800s
+
+steps:
+  # 1. Pinned tools onto the workspace; every later step uses these binaries.
+  - id: tools
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      /workspace/infra/deploy/scripts/install_tools.sh /workspace/.cache/factory-deploy/bin
+
+  # 2. Fetch the runtime root at exactly `infra_revision` from the manifest;
+  #    the script records `git rev-parse HEAD` and refuses any other commit.
+  - id: fetch
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - PROJECT_ID=$PROJECT_ID
+      - REGION=$_REGION
+      - INFRA_CONNECTION=$_INFRA_CONNECTION
+      - INFRA_REPOSITORY=$_INFRA_REPOSITORY
+      - INFRA_GITHUB_REPOSITORY=$_INFRA_GITHUB_REPOSITORY
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      infra_revision="$(jq -er '.infra_revision' /workspace/infra/deploy/release.json)"
+      /workspace/infra/deploy/scripts/fetch_infrastructure.sh \
+        "$PROJECT_ID" "$REGION" "$INFRA_CONNECTION" "$INFRA_REPOSITORY" \
+        "$infra_revision" /workspace/.cache/factory-deploy/infrastructure \
+        "$INFRA_GITHUB_REPOSITORY"
+
+  # 3. Plan from the manifest, guard, bind, save. `-lockfile=readonly`: the
+  #    runtime root's committed provider lock is authoritative. `-var-file`
+  #    passes the manifest's top-level keys (revision, infra_revision, images,
+  #    profile_digest, paused) as the root's variables. The saved files go up
+  #    by the JSON API with `ifGenerationMatch=0`, write-once: `gcloud storage
+  #    cp --no-clobber` needs object listing, which this identity's `plans/`
+  #    condition cannot grant. `binding.json` goes last, so a partial upload
+  #    is never applicable. The token reaches curl on stdin, never through
+  #    argv or a file, and any failure, 403 or 412 included, fails the step.
+  - id: plan
+    name: gcr.io/cloud-builders/gcloud@sha256:337f4838ceb7e7f9c2b914e2b51b73db9e0f2ed98d9c899fe2596e94e7ffb99c
+    env:
+      - COMMIT_SHA=$COMMIT_SHA
+      - ARTIFACTS_BUCKET=$_ARTIFACTS_BUCKET
+      - STATE_BUCKET=$_STATE_BUCKET
+      - STATE_PREFIX=$_STATE_PREFIX
+      - INFRA_ROOT=$_INFRA_ROOT
+      - TF_IN_AUTOMATION=1
+      - TF_INPUT=0
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      export PATH="/workspace/.cache/factory-deploy/bin:$PATH"
+      out="/workspace/.cache/factory-deploy/plan"
+      mkdir -p "$out"
+      cd "/workspace/.cache/factory-deploy/infrastructure/${INFRA_ROOT}"
+      tofu init -input=false -lockfile=readonly \
+        -backend-config="bucket=${STATE_BUCKET}" -backend-config="prefix=${STATE_PREFIX}"
+      # The runtime root takes one object variable `release`; the bare
+      # manifest is wrapped (contract: Release manifest). binding.sh still
+      # hashes the bare manifest bytes.
+      jq '{release: .}' /workspace/infra/deploy/release.json >"$out/release.tfvars.json"
+      tofu plan -input=false -lock-timeout=5m -out="$out/tfplan" \
+        -var-file="$out/release.tfvars.json"
+      tofu show -json "$out/tfplan" >"$out/plan.json"
+      /workspace/infra/deploy/scripts/delete_guard.sh "$out/plan.json"
+      /workspace/infra/deploy/scripts/binding.sh "$COMMIT_SHA" "$out/tfplan" \
+        /workspace/infra/deploy/release.json /workspace/infra/profiles/standard-v1.json "$out/binding.json"
+      cat "$out/binding.json"
+      token="$(gcloud auth print-access-token)"
+      [[ -n "$token" ]] || { echo "refuse: no access token" >&2; exit 1; }
+      for file in tfplan plan.json binding.json; do
+        printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - \
+          -fsS --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 180 \
+          -X POST --data-binary "@$out/$file" -H "Content-Type: application/octet-stream" \
+          "https://storage.googleapis.com/upload/storage/v1/b/${ARTIFACTS_BUCKET}/o?uploadType=media&name=plans%2F${COMMIT_SHA}%2F${file}&ifGenerationMatch=0"
+      done

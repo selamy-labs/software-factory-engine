@@ -1,0 +1,37 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bff",
+    srcs = ["server.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/bff",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core",
+        "//proto/selamy/factory/v1:board_connect_go",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_connectrpc_connect_v2//:connect",
+        "@com_connectrpc_connect_v2//connecthttp",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//metadata",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+go_test(
+    name = "bff_test",
+    srcs = ["server_test.go"],
+    embed = [":bff"],
+    deps = [
+        "//core",
+        "//internal/store",
+        "//proto/selamy/factory/v1:board_connect_go",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "@com_connectrpc_connect_v2//:connect",
+        "@com_connectrpc_connect_v2//connecthttp",
+        "@org_golang_google_grpc//:go_default_library",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//metadata",
+        "@org_golang_google_grpc//status",
+    ],
+)

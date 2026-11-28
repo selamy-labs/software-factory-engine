@@ -1,0 +1,4 @@
+# Reviewed exceptions to the CI efficiency rules (tools/quality/workflow_policy).
+# One per line: <repository-relative workflow file> <job|*> <rule> <reason>.
+# Rules: timeout, concurrency, fail-fast. A reason is required; an entry that
+# matches no violation fails the gate, so the baseline only shrinks.

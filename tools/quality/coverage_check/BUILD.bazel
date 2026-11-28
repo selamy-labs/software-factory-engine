@@ -1,0 +1,33 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+# Coverage ratchet: compares an lcov report with per-package floors that may
+# only rise, and the floors file with its copy at the base commit.
+go_library(
+    name = "coverage_check_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/quality/coverage_check",
+    visibility = ["//:__subpackages__"],
+    deps = ["//tools/quality:coverage"],
+)
+
+go_binary(
+    name = "coverage_check",
+    embed = [":coverage_check_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "coverage_check_test",
+    srcs = ["main_test.go"],
+    embed = [":coverage_check_lib"],
+    deps = ["//tools/quality:coverage"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

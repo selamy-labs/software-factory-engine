@@ -1,0 +1,76 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "controller_lib",
+    srcs = [
+        "main.go",
+        "wire.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/cmd/controller",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/batch",
+        "//internal/controller",
+        "//internal/credentials",
+        "//internal/gcp",
+        "//internal/github",
+        "//internal/runner",
+        "//internal/store",
+        "//internal/telemetry",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "//tools/deploy",
+        "@com_google_cloud_go_batch//apiv1",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//option",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+# The Cloud Run Job binary, static for the libc-less base, which
+# //infra/image:controller_image packs.
+go_binary(
+    name = "controller",
+    embed = [":controller_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+# run, parse, pass and printRelease over fakes; wireGCP over local stand-ins
+# for the Storage and Batch endpoints (no credential reaches CI).
+go_test(
+    name = "controller_test",
+    srcs = ["main_test.go"],
+    args = ["-rapid.seed=336"],
+    data = ["//infra/profiles:standard-v1.json"],
+    embed = [":controller_lib"],
+    deps = [
+        "//internal/batch",
+        "//internal/controller",
+        "//internal/credentials",
+        "//internal/gcp",
+        "//internal/github",
+        "//internal/runner",
+        "//internal/store",
+        "//proto/selamy/factory/v1:factory_go_proto",
+        "//tools/deploy",
+        "@net_pgregory_rapid//:rapid",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

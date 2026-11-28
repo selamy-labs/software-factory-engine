@@ -1,0 +1,44 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+# The repository's image policy over go-containerregistry; //infra/image's tests
+# run it on the real images and the tests here hold its refusals.
+go_library(
+    name = "ociimage",
+    srcs = [
+        "check.go",
+        "ociimage.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/deploy/ociimage",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//tools/deploy",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/layout",
+        "@com_github_google_go_containerregistry//pkg/v1/mutate",
+        "@com_github_google_go_containerregistry//pkg/v1/types",
+        "@com_github_google_go_containerregistry//pkg/v1/validate",
+    ],
+)
+
+go_test(
+    name = "ociimage_test",
+    srcs = ["ociimage_test.go"],
+    embed = [":ociimage"],
+    deps = [
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/empty",
+        "@com_github_google_go_containerregistry//pkg/v1/layout",
+        "@com_github_google_go_containerregistry//pkg/v1/mutate",
+        "@com_github_google_go_containerregistry//pkg/v1/tarball",
+        "@com_github_google_go_containerregistry//pkg/v1/types",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

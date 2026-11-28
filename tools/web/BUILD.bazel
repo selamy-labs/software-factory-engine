@@ -1,0 +1,8 @@
+load("@npm//:prettier/package_json.bzl", prettier = "bin")
+
+prettier.prettier_binary(
+    name = "prettier",
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["rules_js_coverage.patch"])

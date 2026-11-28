@@ -1,0 +1,17 @@
+# Inherited complexity measured during the initial whole-tree scan.
+# Format is score, repository-relative Go source path, and function name.
+# Ordinary commits use the changed-file ceiling of 10.
+13 internal/credentials/credentials.go (*Preparer).Cleanup
+11 internal/credentials/credentials.go (*Preparer).signBundle
+17 internal/github/objects.go writeDir
+13 internal/intake/write.go activate
+12 internal/publisher/converge.go (*tick).applyReceipt
+14 internal/publisher/converge.go (*tick).ingest
+13 internal/publisher/converge.go (*tick).ready
+11 internal/publisher/publish.go (*tick).load
+11 internal/publisher/publisher.go (*Publisher).casPilot
+14 tools/deploy/ociimage/check.go (*Image).missingLibraries
+15 tools/deploy/ociimage/check.go layerProblems
+14 tools/deploy/ociimage/ociimage.go (*Image).resolve
+11 tools/deploy/ociimage/ociimage.go readFiles
+16 tools/quality/coverage.go Violations
