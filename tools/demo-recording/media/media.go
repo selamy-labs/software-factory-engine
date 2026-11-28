@@ -87,7 +87,7 @@ func cmdBrightRatio(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	paths, err := collectPNGs(fs.Args())
+	paths, err := collectImagePaths(fs.Args())
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func cmdFramesToGIF(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	paths, err := collectPNGs(fs.Args())
+	paths, err := collectImagePaths(fs.Args())
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func cmdRenderCast(args []string, stdout, stderr io.Writer) error {
 	return json.NewEncoder(stdout).Encode(map[string]int{"frames": frames, "fps": *fps})
 }
 
-func collectPNGs(inputs []string) ([]string, error) {
+func collectImagePaths(inputs []string) ([]string, error) {
 	if len(inputs) == 1 {
 		info, err := os.Stat(inputs[0])
 		if err == nil && info.IsDir() {
