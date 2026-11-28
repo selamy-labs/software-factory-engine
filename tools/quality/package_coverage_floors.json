@@ -27,6 +27,7 @@
   "internal/store": 90.0,
   "internal/telemetry": 90.0,
   "internal/trustedrepo": 90.0,
+  "proto/selamy/factory/v1/factoryv1connect": 90.0,
   "tools/demo-recording/media": 90.0,
   "tools/deploy": 90.0,
   "tools/deploy/ociimage": 90.0,

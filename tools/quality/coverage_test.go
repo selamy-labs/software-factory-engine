@@ -1,6 +1,7 @@
 package quality
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,32 @@ func TestParseLCOVAggregatesPerPackage(t *testing.T) {
 	// Assert
 	if err != nil || measured["internal/protocol"] != 75 {
 		t.Fatalf("want 75%% for internal/protocol, got %v (err %v)", measured, err)
+	}
+}
+
+func TestParseLCOVUsesTheSamePackageForGeneratedConnectBuilds(t *testing.T) {
+	report := strings.NewReader(
+		"SF:bazel-out/k8-fastbuild/bin/proto/example/factoryconnect/board.connect.go\nLF:10\nLH:8\nend_of_record\n" +
+			"SF:bazel-out/arm64-fastbuild/bin/proto/example/factoryconnect/worker.connect.go\nLF:10\nLH:10\nend_of_record\n",
+	)
+	measured, err := ParseLCOV(report)
+	if err != nil || len(measured) != 1 || measured["proto/example/factoryconnect"] != 90 {
+		t.Fatalf("want one canonical package at 90%%, got %v (err %v)", measured, err)
+	}
+}
+
+func TestViolationsRetainsBothMeasurementAndRatchetFailures(t *testing.T) {
+	current := Floors{"example": 90, "other": 80}
+	base := Floors{"example": 92, "missing": 90}
+	got := Violations(map[string]float64{"example": 89, "other": 95}, current, base)
+	want := []string{
+		"example: coverage 89.0 below floor 90.0",
+		"example: coverage floor decreased 92.0 -> 90.0",
+		"missing: coverage floor removed (was 90.0)",
+		"other: new floor 80.0 below the new-package floor 90",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations = %q, want %q", got, want)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,6 +197,39 @@ func TestGRPCBackendRejectsNilServiceAndRunCancellation(t *testing.T) {
 	var announced map[string]string
 	if decodeErr := json.Unmarshal(readiness.Bytes(), &announced); decodeErr != nil || !strings.HasPrefix(announced["origin"], "http://127.0.0.1:") || len(announced["token"]) != 64 {
 		t.Fatalf("readiness=%q decode=%v", readiness.String(), decodeErr)
+	}
+}
+
+func TestFixtureReportsUnusablePersistentStoreBeforeReadiness(t *testing.T) {
+	for _, relative := range []string{"fixture", "fixture/store"} {
+		t.Run(relative, func(t *testing.T) {
+			root := t.TempDir()
+			blocker := filepath.Join(root, relative)
+			if err := os.MkdirAll(filepath.Dir(blocker), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(blocker, []byte("not a directory"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var readiness, stderr bytes.Buffer
+			code := realMain(context.Background(), []string{"--state-dir", filepath.Join(root, "fixture")}, &readiness, &stderr)
+			if code != 1 || readiness.Len() != 0 || !strings.Contains(stderr.String(), blocker) {
+				t.Fatalf("blocked state returned %d, readiness=%q, stderr=%q", code, readiness.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestFixtureKeepsReadinessQuietWhenAddressIsAlreadyInUse(t *testing.T) {
+	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	var readiness, stderr bytes.Buffer
+	code := realMain(context.Background(), []string{"--listen", occupied.Addr().String()}, &readiness, &stderr)
+	if code != 1 || readiness.Len() != 0 || !strings.Contains(stderr.String(), occupied.Addr().String()) {
+		t.Fatalf("occupied address returned %d, readiness=%q, stderr=%q", code, readiness.String(), stderr.String())
 	}
 }
 

@@ -43,7 +43,7 @@ func ParseLCOV(r io.Reader) (map[string]float64, error) {
 		key, value, _ := strings.Cut(scanner.Text(), ":")
 		switch key {
 		case "SF":
-			pkg = path.Dir(value)
+			pkg = coveragePackage(value)
 		case "LF":
 			found[pkg] += atoi(value)
 		case "LH":
@@ -62,6 +62,15 @@ func ParseLCOV(r io.Reader) (map[string]float64, error) {
 	return measured, nil
 }
 
+func coveragePackage(source string) string {
+	if output, ok := strings.CutPrefix(source, "bazel-out/"); ok {
+		if _, relative, ok := strings.Cut(output, "/bin/"); ok {
+			source = relative
+		}
+	}
+	return path.Dir(source)
+}
+
 func atoi(s string) int {
 	n := 0
 	for _, c := range s {
@@ -78,6 +87,12 @@ func atoi(s string) int {
 // base commit with NewPackageFloor (so a baseline is never set low). It returns one line per
 // violation, sorted, and nil when there is none.
 func Violations(measured map[string]float64, current, base Floors) []string {
+	out := append(measurementViolations(measured, current), floorChangeViolations(current, base)...)
+	sort.Strings(out)
+	return out
+}
+
+func measurementViolations(measured map[string]float64, current Floors) []string {
 	var out []string
 	for pkg, floor := range current {
 		got, ok := measured[pkg]
@@ -94,6 +109,11 @@ func Violations(measured map[string]float64, current, base Floors) []string {
 			out = append(out, fmt.Sprintf("%s: covered package has no floor (new packages start at %.0f)", pkg, NewPackageFloor))
 		}
 	}
+	return out
+}
+
+func floorChangeViolations(current, base Floors) []string {
+	var out []string
 	for pkg, was := range base {
 		now, ok := current[pkg]
 		if !ok {
@@ -107,6 +127,5 @@ func Violations(measured map[string]float64, current, base Floors) []string {
 			out = append(out, fmt.Sprintf("%s: new floor %.1f below the new-package floor %.0f", pkg, now, NewPackageFloor))
 		}
 	}
-	sort.Strings(out)
 	return out
 }

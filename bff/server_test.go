@@ -80,6 +80,30 @@ func TestGeneratedClientRealOperatorAuthentication(t *testing.T) {
 	}
 }
 
+func TestGeneratedBoardHandlerRejectsMalformedAuthorizedRequest(t *testing.T) {
+	service, token := fixture(t)
+	const address = "127.0.0.1:8787"
+	handler := Handler(service, fstest.MapFS{}, address)
+	request := httptest.NewRequest(http.MethodPost, "http://"+address+factoryv1connect.BoardServiceInspectBoardProcedure, strings.NewReader("{"))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Connect-Protocol-Version", "1")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("malformed authorized request returned %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestGeneratedBoardHandlerWithoutImplementationReturnsTypedError(t *testing.T) {
+	_, err := (factoryv1connect.UnimplementedBoardServiceHandler{}).InspectBoard(context.Background(), &factoryv1.InspectBoardRequest{})
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("unimplemented board method returned %v", err)
+	}
+}
+
 func TestOriginHostAndDuplicateCredentials(t *testing.T) {
 	// Arrange
 	service, token := fixture(t)
