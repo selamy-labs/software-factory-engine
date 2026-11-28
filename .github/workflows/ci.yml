@@ -124,7 +124,12 @@ jobs:
           python3 tools/demo-recording/gaps.py --decoder "$ffmpeg" --media-tool "$media" --mp4-encoder "" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT/gap-shots"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:hosted_story_test
           hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
-          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL"
+          mp4_encoder="$(command -v ffmpeg || true)"
+          if [ -z "$mp4_encoder" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+            mp4_encoder="$(command -v ffmpeg)"
+          fi
+          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --mp4-encoder "$mp4_encoder" --run-url "$CI_RUN_URL"
 
       - name: Publish synthetic demo recordings
         id: demonstrations
@@ -173,6 +178,7 @@ jobs:
             ${{ runner.temp }}/synthetic-demo/gap-shots/*.gif
             ${{ runner.temp }}/synthetic-demo/gap-shots/manifest.json
             ${{ runner.temp }}/synthetic-demo/gap-shots/demo-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/hosted/*.mp4
             ${{ runner.temp }}/synthetic-demo/hosted/*.webm
             ${{ runner.temp }}/synthetic-demo/hosted/*.gif
             ${{ runner.temp }}/synthetic-demo/hosted/*.receipt.json
