@@ -26,8 +26,9 @@ jobs:
     steps:
       - name: Free runner disk space
         # Bazel builds the OCI layers, browser tests and coverage on this disk.
+        # Keep the default Android SDK because Bazel discovers its toolchain.
         run: |
-          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h .
 
       - name: Checkout

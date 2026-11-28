@@ -83,8 +83,8 @@ attempt workspaces are automatically measured (`CleanupReceipt`) and cleaned up 
   matches `GateReport.CommitSha` for successful `Attempt_KIND_WORK` attempts; missing or mismatched reports
   are classified as semantic failures. Advisory gate failures are recorded as advisory signals and do not fail WORK.
 - **Declarative Fail-Closed Target Admission:**
-  - Target repository name and pinned 40-hex base commit SHA must match a factory-owned,
-    reviewed allowlist (`DefaultTargetAllowlist` in `internal/runner/allowlist.go`).
+  - Target repository name and pinned 40-hex base commit SHA must match the
+    reviewed private policy supplied through `FACTORY_TARGET_ALLOWLIST_PATH`.
   - Unknown repositories, non-hex40 commits, or checkout commits that do not match the
     pinned revision or are not descended from it are immediately refused with an admission error.
 - **Thin Declarative Preflight:**
