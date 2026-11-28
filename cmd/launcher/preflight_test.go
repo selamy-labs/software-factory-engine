@@ -1073,16 +1073,15 @@ func TestResolveTrustedRunnerPath_Cases(t *testing.T) {
 }
 
 func TestRealDeps(t *testing.T) {
-	policy := runner.TargetRepoPolicy{Repository: "example-org/software-factory"}
-	deps := realDeps(policy)
+	deps := realDeps()
 	if deps.Bazelisk != "bazelisk" {
 		t.Errorf("expected bazelisk, got %s", deps.Bazelisk)
 	}
 	if deps.OpenCode != "opencode" {
 		t.Errorf("expected opencode, got %s", deps.OpenCode)
 	}
-	if len(deps.CustomAllowlist) != 1 || deps.CustomAllowlist[policy.Repository].Repository != policy.Repository {
-		t.Fatalf("worker was not scoped to selected repository: %+v", deps.CustomAllowlist)
+	if deps.CustomAllowlist != nil {
+		t.Fatalf("worker should load its target policy from the attempt environment: %+v", deps.CustomAllowlist)
 	}
 }
 

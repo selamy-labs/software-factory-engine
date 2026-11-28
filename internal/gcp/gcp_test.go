@@ -318,13 +318,13 @@ func TestSecretManagerReadsLatestByDefault(t *testing.T) {
 	sm := &SecretManager{Tokens: tokens{value: "tok"}, Base: srv.URL, HTTP: srv.Client()}
 
 	// Act
-	data, err := sm.Read(context.Background(), "example-model-parent")
+	data, err := sm.Read(context.Background(), parentRef)
 
 	// Assert
 	if err != nil || string(data) != "sk-or-parent" {
 		t.Fatalf("data %q err %v", data, err)
 	}
-	if rec.Method != http.MethodGet || rec.Path != "/v1/example-model-parent/versions/latest:access" || rec.Auth != "Bearer tok" {
+	if rec.Method != http.MethodGet || rec.Path != "/v1/"+parentRef+"/versions/latest:access" || rec.Auth != "Bearer tok" {
 		t.Fatalf("request %+v", rec)
 	}
 }
@@ -390,7 +390,7 @@ func (s secrets) Read(_ context.Context, name string) ([]byte, error) {
 	return data, nil
 }
 
-const parentRef = "example-model-parent"
+const parentRef = "projects/example-factory/secrets/example-model-parent"
 
 func newModelKeys(srv *httptest.Server) *ModelKeys {
 	return &ModelKeys{

@@ -10,10 +10,9 @@ import (
 	"github.com/selamy-labs/software-factory-engine/internal/publisher"
 )
 
-// The checked-in example-org policy (D1, decided by Patrick 2026-11-03) parses
-// and names the exact bot commit author; its decided status is true, and an
-// empty or blank author fails validation.
-func TestSelamyLabsPolicyIsDecidedAsChosen(t *testing.T) {
+// TestOrganizationPolicyRequiresCommitIdentity verifies the complete synthetic
+// policy and the rejection of missing or incomplete commit identities.
+func TestOrganizationPolicyRequiresCommitIdentity(t *testing.T) {
 	// Arrange
 	dir := t.TempDir()
 	checked := readRunfile(t, "infra/profiles/tenants/example-org.json")
@@ -67,7 +66,7 @@ func TestSelamyLabsPolicyIsDecidedAsChosen(t *testing.T) {
 		t.Fatalf("operators %v", pol.Policy.OperatorAccounts)
 	case pol.Policy.CICheckName != "example-org-ci" || pol.Policy.CIAppID != 123456:
 		t.Fatalf("ci %q %d", pol.Policy.CICheckName, pol.Policy.CIAppID)
-	case pol.BillingSecret.Secret != "example-model-parent":
+	case pol.BillingSecret.Secret != "projects/example-factory/secrets/example-model-parent":
 		t.Fatalf("billing %q", pol.BillingSecret.Secret)
 	case !slices.Equal(pol.CommitTrailers, []string{"Factory-Item", "Factory-Attempt", "Co-Authored-By"}):
 		t.Fatalf("trailers %v", pol.CommitTrailers)

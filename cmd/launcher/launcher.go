@@ -216,12 +216,27 @@ func run(ctx context.Context, d Deps) int {
 	return Run(ctx, d)
 }
 
+func loadTargetPolicy(d *Deps) error {
+	if d.CustomAllowlist != nil {
+		return nil
+	}
+	policy, err := runner.ParseTargetPolicy(d.Getenv(credentials.KeyFactoryTargetPolicy))
+	if err != nil {
+		return errors.New("target-policy-invalid")
+	}
+	d.CustomAllowlist = map[string]runner.TargetRepoPolicy{policy.Repository: policy}
+	return nil
+}
+
 // prepare reads the environment, fetches and verifies the request, refuses
 // a present cache (FR-021), and fetches credentials.json once.
 func prepare(ctx context.Context, d Deps, log *logger) (result *attempt, err error) {
 	requestURL, digest, credentialsURL := d.Getenv(credentials.KeyFactoryRequestURL), d.Getenv(credentials.KeyFactoryRequestSHA256), d.Getenv(credentials.KeyFactoryCredentialsURL)
 	if requestURL == "" || digest == "" || credentialsURL == "" {
 		return nil, errors.New("env-missing")
+	}
+	if err := loadTargetPolicy(&d); err != nil {
+		return nil, err
 	}
 	req, err := fetchRequest(ctx, d.Client, requestURL, digest)
 	if err != nil {

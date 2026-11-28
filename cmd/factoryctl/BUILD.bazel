@@ -57,8 +57,8 @@ go_test(
         "//:specs/002-single-worker-batch-pilot/fixture-task.md",
         "//:specs/002-single-worker-batch-pilot/spec.md",
         "//infra/profiles:model-keys.json",
-        "//infra/profiles:tenants/example-partner.json",
         "//infra/profiles:tenants/example-org.json",
+        "//infra/profiles:tenants/example-partner.json",
     ],
     embed = [":factoryctl_lib"],
     deps = [

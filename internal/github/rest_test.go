@@ -881,7 +881,7 @@ func TestClient_CheckAncestry(t *testing.T) {
 	c := g.client(t)
 	repo := "example-org/software-factory"
 	ancestorSHA := "1111111111111111111111111111111111111111"
-	desc := "506bd3774db39d98c37e0ae4b7c2312a1579b4ab"
+	desc := "3333333333333333333333333333333333333333"
 
 	// Same commit
 	ok, err := c.CheckAncestry(ctx, repo, ancestorSHA, ancestorSHA)
@@ -897,7 +897,7 @@ func TestClient_CheckAncestry(t *testing.T) {
 	}
 
 	// Diverged (not a pure descendant)
-	diverged := "1111111111111111111111111111111111111111"
+	diverged := "4444444444444444444444444444444444444444"
 	g.compares[ancestorSHA+"..."+diverged] = map[string]any{"status": "diverged", "ahead_by": 5, "behind_by": 2}
 	ok, err = c.CheckAncestry(ctx, repo, ancestorSHA, diverged)
 	if err != nil || ok {
@@ -918,7 +918,7 @@ func TestClient_GetConfigHash(t *testing.T) {
 	g := newFakeGitHub(t)
 	c := g.client(t)
 	repo := "example-org/software-factory"
-	commit := "506bd3774db39d98c37e0ae4b7c2312a1579b4ab"
+	commit := "3333333333333333333333333333333333333333"
 
 	// Missing config
 	_, err := c.GetConfigHash(ctx, repo, commit)

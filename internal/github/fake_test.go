@@ -178,7 +178,7 @@ func TestTargetRepoEvidenceMethods(t *testing.T) {
 	f := github.NewFakeReader()
 	repo := "example-org/software-factory"
 	ancestorSHA := "1111111111111111111111111111111111111111"
-	desc := "506bd3774db39d98c37e0ae4b7c2312a1579b4ab"
+	desc := "3333333333333333333333333333333333333333"
 
 	// Same commit is always an ancestor
 	sameOK, err := f.CheckAncestry(ctx, repo, ancestorSHA, ancestorSHA)

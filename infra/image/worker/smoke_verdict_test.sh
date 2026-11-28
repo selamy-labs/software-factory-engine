@@ -27,8 +27,8 @@ refuses() {
 status=0
 raw="$(mktemp -p "$TEST_TMPDIR")"
 env -i "$launcher" >"$raw" 2>&1 || status=$?
-# `bazel coverage` instruments the launcher, whose runtime logs around it.
-grep '^launcher:' "$raw" >"$output" || true
+# The coverage runtime can add one diagnostic when invoked without GOCOVERDIR.
+sed '/^warning: GOCOVERDIR not set, no coverage data emitted$/d' "$raw" >"$output"
 accepts "$status" "the launcher's own refusal"
 
 refuses 0 "a clean exit"
@@ -40,6 +40,8 @@ printf 'launcher: refuse: digest-mismatch\n' >"$output"
 refuses 70 "a different refusal"
 printf 'launcher: refuse: env-missing\nmore\n' >"$output"
 refuses 70 "extra output"
+printf 'launcher: refuse: env-missing\nlauncher: refuse: env-missing\n' >"$output"
+refuses 70 "a duplicate refusal"
 : >"$output"
 refuses 70 "no output"
 

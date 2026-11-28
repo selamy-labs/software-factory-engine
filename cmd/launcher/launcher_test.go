@@ -984,7 +984,7 @@ func TestStatusErrorAndRealDeps(t *testing.T) {
 	m := regexp.MustCompile(`^PUT: http 403$`)
 
 	// Act
-	d := realDeps(runner.TargetRepoPolicy{Repository: "example-org/software-factory"})
+	d := realDeps()
 
 	// Assert
 	if !m.MatchString(e.Error()) || d.Workdir == "" || d.Client == nil || d.Getenv == nil || d.Now == nil || d.Bazelisk != "bazelisk" || d.OpenCode != "opencode" {

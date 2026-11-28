@@ -15,7 +15,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -23,21 +22,15 @@ import (
 	"time"
 
 	"github.com/selamy-labs/software-factory-engine/internal/credentials"
-	"github.com/selamy-labs/software-factory-engine/internal/runner"
 )
 
 func main() {
 	if err := awaitLocalStart(credentials.Getenv(credentials.KeyFactoryLocalStart), os.Stdin); err != nil {
 		os.Exit(ExitRefused)
 	}
-	policy, err := runner.ParseTargetPolicy(credentials.Getenv(credentials.KeyFactoryTargetPolicy))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "refuse: missing or invalid trusted target policy")
-		os.Exit(ExitRefused)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	os.Exit(Run(ctx, realDeps(policy)))
+	os.Exit(Run(ctx, realDeps()))
 }
 
 // awaitLocalStart prevents local work before its process identity is durable.
@@ -58,19 +51,18 @@ func awaitLocalStart(mode string, input io.Reader) error {
 // realDeps wires the process: the environment, a bounded HTTP client, the
 // attempt directory under $HOME (HOME=/home/nonroot on the image) and the
 // two tool binaries from PATH.
-func realDeps(policy runner.TargetRepoPolicy) Deps {
+func realDeps() Deps {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = os.TempDir()
 	}
 	return Deps{
-		Getenv:          func(k credentials.Key) string { return credentials.Getenv(k) },
-		Client:          objectClient(credentials.Getenv(credentials.KeyFactoryObjectSocket)),
-		Workdir:         home + "/attempt",
-		Bazelisk:        "bazelisk",
-		OpenCode:        "opencode",
-		CustomAllowlist: map[string]runner.TargetRepoPolicy{policy.Repository: policy},
-		Stderr:          os.Stderr,
-		Now:             time.Now,
+		Getenv:   func(k credentials.Key) string { return credentials.Getenv(k) },
+		Client:   objectClient(credentials.Getenv(credentials.KeyFactoryObjectSocket)),
+		Workdir:  home + "/attempt",
+		Bazelisk: "bazelisk",
+		OpenCode: "opencode",
+		Stderr:   os.Stderr,
+		Now:      time.Now,
 	}
 }

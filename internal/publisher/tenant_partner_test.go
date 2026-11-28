@@ -10,11 +10,9 @@ import (
 	"github.com/selamy-labs/software-factory-engine/internal/publisher"
 )
 
-// The checked-in example-partner policy parses and
-// names the identities the human chose; its commit author is blank because
-// the fixture deliberately omits it, so the tenant is undecided for exactly that
-// reason and the publisher refuses it until the value is set.
-func TestPartnerPolicyIsDecidedAsChosen(t *testing.T) {
+// TestPartnerPolicyIsUndecidedWithoutCommitAuthor verifies that the synthetic
+// policy is complete apart from its intentionally blank commit author.
+func TestPartnerPolicyIsUndecidedWithoutCommitAuthor(t *testing.T) {
 	// Arrange
 	dir := t.TempDir()
 	checked := readRunfile(t, "infra/profiles/tenants/example-partner.json")
@@ -48,7 +46,7 @@ func TestPartnerPolicyIsDecidedAsChosen(t *testing.T) {
 		t.Fatalf("operators %v", pol.Policy.OperatorAccounts)
 	case pol.Policy.CICheckName != "example-partner-ci" || pol.Policy.CIAppID != 123456:
 		t.Fatalf("ci %q %d", pol.Policy.CICheckName, pol.Policy.CIAppID)
-	case pol.BillingSecret.Secret != "example-model-parent":
+	case pol.BillingSecret.Secret != "projects/example-factory/secrets/example-model-parent":
 		t.Fatalf("billing %q", pol.BillingSecret.Secret)
 	case !slices.Equal(pol.CommitTrailers, []string{"Factory-Item", "Factory-Attempt", "Co-Authored-By"}):
 		t.Fatalf("trailers %v", pol.CommitTrailers)

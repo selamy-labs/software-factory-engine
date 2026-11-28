@@ -55,13 +55,14 @@ go_test(
         "publisher_test.go",
         "receipt_test.go",
         "recovery_identity_test.go",
+        "tenant_organization_test.go",
         "tenant_partner_test.go",
         "verify_test.go",
     ],
     args = ["-rapid.seed=336"],
     data = [
-        "//infra/profiles:tenants/example-partner.json",
         "//infra/profiles:tenants/example-org.json",
+        "//infra/profiles:tenants/example-partner.json",
     ],
     deps = [
         ":publisher",
