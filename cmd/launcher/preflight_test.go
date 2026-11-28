@@ -1085,6 +1085,40 @@ func TestRealDeps(t *testing.T) {
 	}
 }
 
+func TestLoadTargetPolicyUsesOnlyTheSuppliedRepository(t *testing.T) {
+	policy := runner.TargetRepoPolicy{
+		Repository:   "example-org/work",
+		PinnedCommit: strings.Repeat("1", 40),
+		ConfigSHA256: strings.Repeat("2", 64),
+		DeclaredGates: []runner.GateDefinition{
+			{Gate: runner.GateFormatting, Command: "prek run --all-files go-format"},
+		},
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{Getenv: func(k credentials.Key) string {
+		if k == credentials.KeyFactoryTargetPolicy {
+			return string(raw)
+		}
+		return ""
+	}}
+	if err := loadTargetPolicy(&d); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.CustomAllowlist) != 1 || d.CustomAllowlist[policy.Repository].PinnedCommit != policy.PinnedCommit {
+		t.Fatalf("unexpected selected policy: %+v", d.CustomAllowlist)
+	}
+}
+
+func TestLoadTargetPolicyRejectsMissingBinding(t *testing.T) {
+	d := Deps{Getenv: func(credentials.Key) string { return "" }}
+	if err := loadTargetPolicy(&d); err == nil || err.Error() != "target-policy-invalid" {
+		t.Fatalf("missing policy returned %v", err)
+	}
+}
+
 func TestNegative_ToolsBazelWrapperRefused(t *testing.T) {
 	// SF-JOB17-01: Agent commit adds tools/bazel wrapper script.
 	// checkGateDefinitionsUntouched must detect and refuse it immediately.

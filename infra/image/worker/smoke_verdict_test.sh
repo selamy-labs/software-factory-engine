@@ -27,8 +27,11 @@ refuses() {
 status=0
 raw="$(mktemp -p "$TEST_TMPDIR")"
 env -i "$launcher" >"$raw" 2>&1 || status=$?
-# The coverage runtime can add one diagnostic when invoked without GOCOVERDIR.
-sed '/^warning: GOCOVERDIR not set, no coverage data emitted$/d' "$raw" >"$output"
+# The coverage runtime can add a diagnostic to the deliberately empty environment.
+sed -E \
+  -e '/^warning: GOCOVERDIR not set, no coverage data emitted$/d' \
+  -e '/^[0-9]{4}\/[0-9]{2}\/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} Not collecting coverage: COVERAGE_DIR is not set$/d' \
+  "$raw" >"$output"
 accepts "$status" "the launcher's own refusal"
 
 refuses 0 "a clean exit"
