@@ -13,3 +13,5 @@ build --experimental_disk_cache_gc_max_size=10G
 build --verbose_failures
 test --test_output=errors
 coverage --combined_report=lcov
+# Report counters for generated Connect bindings alongside checked-in Go code.
+coverage --experimental_collect_code_coverage_for_generated_files

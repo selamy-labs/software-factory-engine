@@ -97,13 +97,6 @@ func TestGeneratedBoardHandlerRejectsMalformedAuthorizedRequest(t *testing.T) {
 	}
 }
 
-func TestGeneratedBoardHandlerWithoutImplementationReturnsTypedError(t *testing.T) {
-	_, err := (factoryv1connect.UnimplementedBoardServiceHandler{}).InspectBoard(context.Background(), &factoryv1.InspectBoardRequest{})
-	if connect.CodeOf(err) != connect.CodeUnimplemented {
-		t.Fatalf("unimplemented board method returned %v", err)
-	}
-}
-
 func TestOriginHostAndDuplicateCredentials(t *testing.T) {
 	// Arrange
 	service, token := fixture(t)

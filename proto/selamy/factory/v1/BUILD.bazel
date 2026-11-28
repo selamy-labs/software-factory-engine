@@ -1,6 +1,6 @@
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@io_bazel_rules_go//proto:def.bzl", "go_proto_library")
 load("@npm//:@bufbuild/protoc-gen-es/package_json.bzl", protoc_gen_es = "bin")
 load("//tools/proto:defs.bzl", "factory_generate")
@@ -66,6 +66,17 @@ go_library(
     deps = [
         ":factory_go_proto",
         "@com_connectrpc_connect_v2//:connect",
+    ],
+)
+
+go_test(
+    name = "board_connect_test",
+    srcs = ["factoryv1connect/board_service_test.go"],
+    embed = [":board_connect_go"],
+    deps = [
+        ":factory_go_proto",
+        "@com_connectrpc_connect_v2//:connect",
+        "@com_connectrpc_connect_v2//connecthttp",
     ],
 )
 
