@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package selamy.factory.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
 option java_multiple_files = true;
 option java_outer_classname = "StoryEvidenceProto";
@@ -25,7 +27,7 @@ message StoryEvidence {
   // Source workflow attempt.
   int32 run_attempt = 7 [json_name = "run_attempt"];
   // Optional legacy producer claim; consumers must use the native run time.
-  string run_started_at = 8 [json_name = "run_started_at"];
+  google.protobuf.Timestamp run_start_time = 8 [json_name = "run_started_at"];
   // Optional legacy producer claim; consumers must use the native conclusion.
   bool ci_passed = 9 [json_name = "ci_passed"];
   // Story observations.
