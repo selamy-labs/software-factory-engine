@@ -9,6 +9,7 @@ import struct
 import tempfile
 import zipfile
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib import error, parse, request
 
@@ -18,6 +19,17 @@ import evidence_schema
 MAX_ARCHIVE = 256 << 20
 MAX_EXPANDED = 512 << 20
 MAX_FILES = 4096
+TERMINAL = {
+    "success",
+    "failure",
+    "cancelled",
+    "timed_out",
+    "action_required",
+    "neutral",
+    "skipped",
+    "stale",
+    "startup_failure",
+}
 MEDIA = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(?:webm|gif)\Z")
 REPO = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}\Z")
 
@@ -68,6 +80,7 @@ class GitHubAPI:
     def __init__(self, installation_token):
         if not installation_token:
             raise ValueError("missing installation token")
+        self.server_time = None
         self._token = installation_token
         self._open = request.build_opener(NoRedirect()).open
 
@@ -87,7 +100,16 @@ class GitHubAPI:
         )
 
     def request(self, method, path, payload=None):
+        self.server_time = None
         with self._open(self._request(method, path, payload), timeout=45) as response:
+            date = response.headers.get("Date")
+            if date:
+                try:
+                    stamp = parsedate_to_datetime(date)
+                    if stamp.utcoffset() == timedelta(0):
+                        self.server_time = int(stamp.timestamp())
+                except (ValueError, OverflowError):
+                    pass
             data = response.read((12 << 20) + 1)
         if len(data) > 12 << 20:
             raise ValueError("GitHub JSON response exceeds cap")
@@ -194,7 +216,9 @@ def _native_binding(
     run = api.request("GET", f"{runs}/attempts/{attempt}")
     head = _sha(pr["head"]["sha"])
     repo_id = pr["base"]["repo"]["id"]
-    head_id = pr["head"]["repo"]["id"]
+    head_id = (pr["head"].get("repo") or {}).get("id")
+    if head_id != repo_id:
+        raise ValueError("publication requires a same-repository pull request")
     if (
         pr["number"] != pr_number
         or pr["state"] != "open"
@@ -209,12 +233,8 @@ def _native_binding(
         or run["repository"]["id"] != repo_id
         or run["head_repository"]["id"] != head_id
         or run["head_sha"] != head
-        or run["status"] != "completed"
-        or run["conclusion"] != "success"
     ):
-        raise ValueError(
-            "run is not the current successful attempt of the authorized PR workflow"
-        )
+        raise ValueError("run is not the current attempt of the authorized PR workflow")
     links = [
         p
         for p in run["pull_requests"]
@@ -249,29 +269,55 @@ def _native_binding(
     )
     if _workflow_blob(api, root, path, tested) != expected_blob:
         raise ValueError("workflow differs from the reviewed repository policy")
+    if run["status"] != "completed" or run["conclusion"] not in TERMINAL:
+        raise ValueError("workflow does not have a known terminal conclusion")
     return run, head, tested if checkout_mode == "merge" else head
+
+
+def _linked_pr(run, *, number=None, native_id=None):
+    matches = [
+        pr
+        for pr in run["pull_requests"]
+        if (number is None or pr["number"] == number)
+        and (native_id is None or pr["id"] == native_id)
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"workflow run {run['id']} lacks an unambiguous native pull request"
+        )
+    return matches[0]
+
+
+def _latest_for_pr(api, root, workflow_id, head, native_pr):
+    path = f"{root}/actions/workflows/{workflow_id}/runs?event=pull_request&head_sha={head}"
+    matches = []
+    for run in api.pages(path):
+        # A head can appear on multiple PRs. An unassociated run cannot
+        # safely be ignored in favour of an older green attempt.
+        if not run["pull_requests"]:
+            raise ValueError(f"workflow {workflow_id} has an unbound run")
+        if any(pr["id"] == native_pr["id"] for pr in run["pull_requests"]):
+            matches.append(run)
+    if not matches:
+        raise ValueError(f"workflow {workflow_id} has no current PR run")
+    return max(matches, key=lambda run: (_timestamp(run["created_at"]), run["id"]))
 
 
 def _required_gates(api, root, repo, pr_number, producer, required_ids):
     head = producer["head_sha"]
-    source_pr = next(
-        pr for pr in producer["pull_requests"] if pr["number"] == pr_number
+    source_pr = _linked_pr(producer, number=pr_number)
+    latest_producer = _latest_for_pr(
+        api, root, producer["workflow_id"], head, source_pr
     )
-    for workflow_id in required_ids:
-        path = f"{root}/actions/workflows/{workflow_id}/runs?event=pull_request&head_sha={head}"
-        matches = []
-        for run in api.pages(path):
-            # A head can appear on multiple PRs. An unassociated run cannot
-            # safely be ignored in favour of an older green attempt.
-            if not run["pull_requests"]:
-                raise ValueError(f"required workflow {workflow_id} has an unbound run")
-            if any(pr["id"] == source_pr["id"] for pr in run["pull_requests"]):
-                matches.append(run)
-        if not matches:
-            raise ValueError(f"required workflow {workflow_id} has no current PR run")
-        latest = max(
-            matches, key=lambda run: (_timestamp(run["created_at"]), run["id"])
-        )
+    if (latest_producer["id"], latest_producer["run_attempt"]) != (
+        producer["id"],
+        producer["run_attempt"],
+    ):
+        raise ValueError("a newer recording workflow run or attempt exists")
+    versions = {}
+    conclusion = producer["conclusion"]
+    for workflow_id in sorted(required_ids):
+        latest = _latest_for_pr(api, root, workflow_id, head, source_pr)
         try:
             gate, current_head, _ = _native_binding(
                 api,
@@ -287,13 +333,15 @@ def _required_gates(api, root, repo, pr_number, producer, required_ids):
             raise ValueError(
                 f"required workflow {workflow_id} run {latest['id']}: {exc}"
             ) from exc
-        gate_pr = next(
-            pr for pr in gate["pull_requests"] if pr["id"] == source_pr["id"]
-        )
+        gate_pr = _linked_pr(gate, native_id=source_pr["id"])
         if current_head != head or gate_pr["base"]["sha"] != source_pr["base"]["sha"]:
             raise ValueError(
                 f"required workflow {workflow_id} was tested on a different revision"
             )
+        versions[str(workflow_id)] = [gate["id"], gate["run_attempt"]]
+        if conclusion == "success":
+            conclusion = gate["conclusion"]
+    return conclusion, versions
 
 
 def _artifact(api, root, run, name):
@@ -302,8 +350,10 @@ def _artifact(api, root, run, name):
         for row in api.pages(f"{root}/actions/runs/{run['id']}/artifacts")
         if row["name"] == name
     ]
+    if not rows:
+        return None
     if len(rows) != 1:
-        raise ValueError("expected exactly one named run artifact")
+        raise ValueError("duplicate named run artifact")
     item = rows[0]
     binding = item["workflow_run"]
     if (
@@ -424,11 +474,14 @@ def load_run(
     checkout_mode="head",
     workflow_blob_sha=None,
     required_workflow_ids=(),
+    gate_versions=None,
 ):
     """Stage verified evidence in an empty or nonexistent destination on a trusted host.
 
     workflow_id, artifact_name, evidence_prefix and checkout_mode are selected
-    by trusted configuration. The native test merge must still be available.
+    by trusted configuration. If the base advances and GitHub regenerates
+    the test merge, the recorded base/head parents no longer match. Publication
+    fails closed until CI runs against the current merge.
     By default the workflow must match the repository default branch. A
     trusted policy can pin a reviewed workflow blob SHA. The returned
     timestamp is creation of the run,
@@ -459,32 +512,44 @@ def load_run(
         checkout_mode,
         workflow_blob_sha,
     )
-    item = _artifact(api, root, run, artifact_name)
+    conclusion, versions = _required_gates(
+        api, root, repo, pr_number, run, required_workflow_ids
+    )
+    expected = dict(
+        repo=repo,
+        pr_number=pr_number,
+        run_id=str(run_id),
+        run_attempt=attempt,
+        pr_head_sha=head,
+        tested_sha=tested,
+    )
+    empty = dict(schema_version="v1", **expected, stories=[])
+    item = _artifact(api, root, run, artifact_name) if conclusion == "success" else None
     dest = Path(destination)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temporary:
         staging = Path(temporary) / "evidence"
         staging.mkdir(mode=0o700)
-        with tempfile.TemporaryFile(dir=temporary) as stream:
-            size, digest = api.download(
-                f"{root}/actions/artifacts/{item['id']}/zip", stream
-            )
-            if digest != item["digest"] or size != item["size_in_bytes"]:
-                raise ValueError("downloaded artifact digest or size mismatch")
-            stream.seek(0)
-            evidence = _unpack(stream, prefix + "/" if prefix else "", staging)
-        expected = dict(
-            repo=repo,
-            pr_number=pr_number,
-            run_id=str(run_id),
-            run_attempt=attempt,
-            pr_head_sha=head,
-            tested_sha=tested,
-        )
-        if any(evidence[k] != v for k, v in expected.items()):
-            raise ValueError(
-                "evidence metadata contradicts GitHub run or checkout strategy"
-            )
-        _required_gates(api, root, repo, pr_number, run, required_workflow_ids)
+        if item is None:
+            # A terminal failure or a genuinely absent artifact has no eligible
+            # recordings. Only native metadata may enter the stale-proof notice.
+            evidence = empty
+            (staging / "evidence.json").write_text(json.dumps(evidence))
+        else:
+            with tempfile.TemporaryFile(dir=temporary) as stream:
+                size, digest = api.download(
+                    f"{root}/actions/artifacts/{item['id']}/zip", stream
+                )
+                if digest != item["digest"] or size != item["size_in_bytes"]:
+                    raise ValueError("downloaded artifact digest or size mismatch")
+                stream.seek(0)
+                evidence = _unpack(stream, prefix + "/" if prefix else "", staging)
+            if any(evidence[k] != v for k, v in expected.items()):
+                raise ValueError(
+                    "evidence metadata contradicts GitHub run or checkout strategy"
+                )
         _timestamp(run["created_at"])
         os.replace(staging, dest)
-    return evidence, run["created_at"], head, run["conclusion"]
+    if gate_versions is not None:
+        gate_versions.clear()
+        gate_versions.update(versions)
+    return evidence, run["created_at"], head, conclusion

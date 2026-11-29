@@ -1,6 +1,7 @@
 """Stateful GitHub Git/ref and comment contract tests for the App publisher."""
 
 import base64
+import datetime
 import hashlib
 import json
 import tempfile
@@ -24,6 +25,9 @@ class GitHub:
     def __init__(self):
         self.head = "a" * 40
         self.tip = None
+        self.server_time = 1_735_000_000
+        self.committed_at = {}
+        self.last_comment_id = 0
         self.objects = {}
         self.comments = []
         self.lock = threading.Lock()
@@ -60,9 +64,14 @@ class GitHub:
         if method == "POST" and path in ("/git/commits", "/git/blobs", "/git/trees"):
             sha = oid(payload)
             self.objects[sha] = payload
+            self.committed_at.setdefault(sha, self.server_time)
             return {"sha": sha}
         if path.startswith("/git/commits/") and method == "GET":
-            return self.objects[path.rsplit("/", 1)[1]]
+            sha = path.rsplit("/", 1)[1]
+            data = self.objects[sha]
+            date = datetime.datetime.fromtimestamp(self.committed_at[sha], datetime.timezone.utc).isoformat()
+            return {**data, "committer": {"date": date}, "tree": {"sha": data["tree"]},
+                    "parents": [{"sha": parent} for parent in data["parents"]]}
         if path.startswith("/git/refs"):
             proposed = payload["sha"]
             if method == "POST":
@@ -83,15 +92,22 @@ class GitHub:
         if method == "POST" and path == "/issues/12/comments":
             if self.block_post:
                 raise TimeoutError("no acknowledgment")
-            comment = {"id": len(self.comments) + 1, "performed_via_github_app": {"id": 42},
+            self.last_comment_id = max([self.last_comment_id] + [c["id"] for c in self.comments]) + 1
+            comment = {"id": self.last_comment_id, "performed_via_github_app": {"id": 42},
                        "user": {"type": "Bot", "id": self.bot_user_id}, **payload}
             self.comments.append(comment)
             if self.lose_post_reply:
                 self.lose_post_reply = False
                 raise TimeoutError("response lost after commit")
             return comment
-        if path.startswith("/issues/comments/") and method == "PATCH":
-            comment = self.comments[int(path.rsplit("/", 1)[1]) - 1]
+        if path.startswith("/issues/comments/"):
+            found = [c for c in self.comments if c["id"] == int(path.rsplit("/", 1)[1])]
+            if not found:
+                raise HTTPError(path, 404, "comment deleted", {}, None)
+            comment = found[0]
+            if method == "GET":
+                return comment
+            assert method == "PATCH"
             assert comment["performed_via_github_app"]["id"] == 42
             comment.update(payload)
             return comment
@@ -113,11 +129,76 @@ class PublicationTest(unittest.TestCase):
             self.story[kind] = name
             self.story[kind + "_sha256"] = hashlib.sha256(data).hexdigest()
 
-    def publish(self, run="100", attempt=1, start="2025-01-23T00:00:00Z"):
+    def publish(self, run="100", attempt=1, start="2025-01-23T00:00:00Z", *, stories=None, conclusion="success", gate_versions=None):
         e = dict(schema_version="v1", repo="example/engine", pr_number=12, pr_head_sha=self.api.head,
-                 tested_sha="b" * 40, run_id=run, run_attempt=attempt, stories=[self.story])
+                 tested_sha="b" * 40, run_id=run, run_attempt=attempt, stories=[self.story] if stories is None else stories)
         return app_writer.publish(self.api, "example/engine", 12, e, self.root, app_id=42,
-                                  run_created_at=start, current_head=self.api.head, conclusion="success")
+                                  run_created_at=start, current_head=self.api.head, conclusion=conclusion, gate_versions=gate_versions)
+
+    def test_failed_and_unfilmed_heads_demote_old_media_in_place(self):
+        first = self.publish()
+        previous = self.api.head
+        self.api.head = "c" * 40
+        gap = dict(self.story, status="failed", frames=0, bright_ratio=0, webm="", gif="",
+                   webm_sha256="", gif_sha256="", transport_receipt="")
+        failed = self.publish("101", stories=[gap], conclusion="failure")
+        body = self.api.comments[0]["body"]
+        self.assertEqual(failed["comment_id"], first["comment_id"])
+        self.assertIn("No verified recording for this head", body)
+        self.assertIn("**failed**", body)
+        self.assertIn(previous, body)
+        self.assertIn("Previous head", body)
+        self.assertIn(f"/tree/{first['media_commit']}/runs/100-1", body)
+        self.assertNotIn("Tested ", body)
+        self.assertNotIn("![", body)
+        self.api.head = "d" * 40
+        missing = self.publish("102", stories=[dict(gap, status="missing")])
+        body = self.api.comments[0]["body"]
+        self.assertEqual(missing["comment_id"], first["comment_id"])
+        self.assertEqual(len(self.api.comments), 1)
+        self.assertIn("**missing**", body)
+        self.assertIn("CI result:** success", body)
+        self.assertIn(f"/tree/{first['media_commit']}/runs/100-1", body)
+        self.assertNotIn("![", body)
+
+    def test_auxiliary_gate_attempt_changes_the_same_producer_comment(self):
+        first = self.publish(gate_versions={"15": [190, 1], "16": [195, 1]})
+        fail = self.publish(stories=[], conclusion="failure", gate_versions={"15": [190, 2], "16": [195, 1]})
+        self.assertEqual(first["comment_id"], fail["comment_id"])
+        self.assertIn("Earlier verified run on this head", self.api.comments[0]["body"])
+        self.assertNotIn("![", self.api.comments[0]["body"])
+        older = self.publish(gate_versions={"15": [190, 1], "16": [195, 2]})
+        self.assertEqual(older["status"], "superseded")
+        self.assertNotIn("![", self.api.comments[0]["body"])
+        recovered = self.publish(gate_versions={"15": [190, 3], "16": [195, 1]})
+        self.assertEqual(recovered["comment_id"], first["comment_id"])
+        self.assertIn("![Story recording]", self.api.comments[0]["body"])
+        old_fail = self.publish(stories=[], conclusion="failure", gate_versions={"15": [190, 2], "16": [195, 1]})
+        self.assertEqual(old_fail["status"], "superseded")
+        self.assertEqual(len(self.api.comments), 1)
+
+    def test_empty_first_run_publishes_status_and_can_become_verified(self):
+        first = self.publish(stories=[])
+        self.assertIn("No verified recording for this head", self.api.comments[0]["body"])
+        self.assertNotIn("Previous head", self.api.comments[0]["body"])
+        tree = self.api.objects[self.api.objects[first["media_commit"]]["tree"]]["tree"]
+        self.assertEqual([entry["path"] for entry in tree], ["runs/100-1/status.json"])
+        data = self.api.objects[tree[0]["sha"]]
+        status = json.loads(data["content"])
+        self.assertEqual(data["encoding"], "utf-8")
+        self.assertEqual(status["pr_head_sha"], self.api.head)
+        self.assertEqual(status["stories"], [])
+        self.assertEqual(self.publish(stories=[])["status"], "unchanged")
+        verified = self.publish(attempt=2)
+        self.assertEqual(verified["comment_id"], first["comment_id"])
+        self.assertIn("![Story recording]", self.api.comments[0]["body"])
+
+    def test_incomplete_or_contradictory_result_performs_no_mutation(self):
+        for conclusion, stories in (("pending", []), ("failure", [self.story])):
+            with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
+                self.publish(conclusion=conclusion, stories=stories)
+        self.assertFalse(self.api.objects)
+        self.assertFalse(self.api.comments)
 
     def test_real_git_tree_and_immutable_comment_links(self):
         receipt = self.publish()
@@ -178,6 +259,82 @@ class PublicationTest(unittest.TestCase):
         with self.assertRaises(app_writer.PublicationBusy):
             self.publish()
         self.assertEqual(self.api.comments, [])
+
+    def test_abandoned_reservation_recovers_only_after_its_token_has_expired(self):
+        self.api.block_post = True
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.api.block_post = False
+        pub = app_writer._Publication(self.api, "example/engine", 12, 42)
+        stuck, state = pub.tip()
+        self.api.server_time += app_writer.WRITE_WINDOW
+        with self.assertRaisesRegex(app_writer.PublicationBusy, "posting window"):
+            pub.write_comment(stuck, state, None)
+        self.api.server_time += app_writer.TAKEOVER_DELAY - app_writer.WRITE_WINDOW
+        with self.assertRaisesRegex(app_writer.PublicationBusy, "might still"):
+            self.publish(attempt=2)
+        self.api.server_time += 1
+        recovered = self.publish(attempt=2)
+        self.assertEqual(recovered["status"], "published")
+        with self.assertRaisesRegex(app_writer.PublicationBusy, "no longer owns"):
+            pub.write_comment(stuck, state, None)
+        self.assertEqual(len(self.api.comments), 1)
+        self.assertIn("/attempts/2", self.api.comments[0]["body"])
+
+    def test_deleted_comment_restored_exactly_with_a_new_id(self):
+        self.publish()
+        original = self.publish(attempt=2)
+        body = self.api.comments.pop()["body"]
+        restored = self.publish(attempt=1)
+        self.assertEqual(restored["status"], "recreated")
+        self.assertNotEqual(original["comment_id"], restored["comment_id"])
+        self.assertEqual(restored["replaces_comment_id"], original["comment_id"])
+        self.assertEqual(original["media_commit"], restored["media_commit"])
+        self.assertEqual(self.api.comments[0]["body"], body)
+        self.assertEqual(self.publish(attempt=3)["comment_id"], restored["comment_id"])
+        self.assertEqual(len(self.api.comments), 1)
+
+    def test_two_recoveries_of_one_expired_reservation_do_not_duplicate_comment(self):
+        self.api.block_post = True
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.api.server_time += app_writer.TAKEOVER_DELAY + 1
+        self.api.block_post = False
+        pub = app_writer._Publication(self.api, "example/engine", 12, 42)
+        stuck, state = pub.tip()
+        with self.assertRaises(app_writer.PublicationBusy):
+            # First recovery reopens the ref; the second has a stale tip.
+            pub.reconcile(stuck, state, None)
+            pub.reconcile(stuck, state, None)
+        self.assertEqual(self.publish()["status"], "published")
+        self.assertEqual(self.publish()["status"], "unchanged")
+        self.assertEqual(len(self.api.comments), 1)
+
+    def test_new_attempt_replaces_a_confirmed_deleted_comment(self):
+        old = self.publish()
+        self.api.comments.clear()
+        replacement = self.publish(attempt=2)
+        self.assertNotEqual(old["comment_id"], replacement["comment_id"])
+        self.assertIn("/attempts/2", self.api.comments[0]["body"])
+        self.assertEqual(len(self.api.comments), 1)
+
+    def test_removed_marker_is_not_treated_as_deletion(self):
+        self.publish()
+        self.api.comments[0]["body"] = "Changed marker."
+        with self.assertRaisesRegex(ValueError, "existing App comment"):
+            self.publish(attempt=2)
+        self.assertEqual(len(self.api.comments), 1)
+
+    def test_pending_patch_releases_back_to_previous_confirmed_receipt(self):
+        result = self.publish()
+        from unittest.mock import patch
+        with patch.object(app_writer._Publication, "write_comment", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.publish(attempt=2)
+        self.api.server_time += app_writer.TAKEOVER_DELAY + 1
+        newest = self.publish(attempt=3)
+        self.assertEqual(newest["comment_id"], result["comment_id"])
+        self.assertIn("/attempts/3", self.api.comments[0]["body"])
 
     def test_head_change_relinquishes_unwritten_reservation(self):
         self.api.fail_recheck = True

@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import stat
 
+MIN_FRAMES = 20
+MIN_BRIGHT_RATIO = 0.005
 MAX_MEDIA_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 _ROOT = {"schema_version", "repo", "pr_number", "pr_head_sha", "tested_sha", "run_id", "run_attempt", "run_started_at", "ci_passed", "stories"}
@@ -101,8 +103,8 @@ def validate(evidence, directory):
             if any(story[k] for k in ("webm", "gif", "webm_sha256", "gif_sha256")):
                 raise ValueError("unverified story has media")
             continue
-        if not story["frames"]:
-            raise ValueError("verified story has no frames")
+        if story["frames"] < MIN_FRAMES or ratio < MIN_BRIGHT_RATIO:
+            raise ValueError("recording is below the verified media floor")
         for kind in ("webm", "gif"):
             name = story[kind]
             if name in names:

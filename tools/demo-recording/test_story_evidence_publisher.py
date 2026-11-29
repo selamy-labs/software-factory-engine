@@ -23,6 +23,13 @@ class EvidenceTest(unittest.TestCase):
         self.evidence = {"schema_version": "v1", "repo": "example/project", "pr_number": 7, "pr_head_sha": "a" * 40, "tested_sha": "b" * 40, "run_id": "123", "run_attempt": 1, "run_started_at": "2026-11-29T10:00:00Z", "ci_passed": True, "stories": [{"id": "one", "title": "Story", "issue_or_spec": "Spec 1", "status": "verified", "webm": "story.webm", "gif": "story.gif", "webm_sha256": hashlib.sha256(webm).hexdigest(), "gif_sha256": hashlib.sha256(gif).hexdigest(), "bright_ratio": 0.25, "frames": 20, "transport_receipt": ""}]}
 
 
+    def test_verified_story_requires_the_recorders_full_video_floor(self):
+        for frames, ratio in ((3, 1.0), (90, 0.004)):
+            claim = copy.deepcopy(self.evidence)
+            claim["stories"][0].update(frames=frames, bright_ratio=ratio)
+            with self.subTest(frames=frames, ratio=ratio), self.assertRaisesRegex(ValueError, "verified media floor"):
+                evidence_schema.validate(claim, self.root)
+
     def test_package_rejects_stale_recording_and_preserves_gaps(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -30,6 +30,7 @@ class TrustedInvocationTest(unittest.TestCase):
             self.assertEqual(kw["repo"], "example/widgets")
             self.assertEqual(kw["workflow_id"], 6)
             self.assertEqual(kw["required_workflow_ids"], (17, 18))
+            kw["gate_versions"].update({"17": [21, 2], "18": [507, 1]})
             self.assertEqual(kw["checkout_mode"], "merge")
             self.assertEqual(kw["artifact_name"], "story-evidence-2")
             self.assertEqual(kw["evidence_prefix"], "receipt")
@@ -41,7 +42,7 @@ class TrustedInvocationTest(unittest.TestCase):
             self.assertEqual((api, repo, pr, payload), (api_client, "example/widgets", 4, evidence))
             self.assertEqual((directory / "sample").read_text(), "media")
             self.assertEqual(kw, dict(app_id=123, run_created_at="2026-01-01T00:00:00Z",
-                                      current_head="a" * 40, conclusion="success"))
+                                      current_head="a" * 40, conclusion="success", gate_versions={"17": [21, 2], "18": [507, 1]}))
             return {"comment_id": 9}
 
         self.assertEqual(run(self.args, io.StringIO(credential), make_api=make_api,

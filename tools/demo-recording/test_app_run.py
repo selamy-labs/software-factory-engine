@@ -80,6 +80,9 @@ class Fixture:
         self.gate = copy.deepcopy(self.run)
         self.gate.update(id=44, workflow_id=11, path=".github/workflows/quality.yml")
         self.gate_rows = [self.gate]
+        self.producer_rows = [self.run]
+        self.artifact_listed = False
+        self.downloaded = False
         self.gate_blob = "e" * 40
         self.active_blob = "e" * 40
         self.item = dict(
@@ -133,11 +136,19 @@ class Fixture:
             + self.head
         ):
             return self.gate_rows
+        if (
+            path
+            == "/repos/example/demo/actions/workflows/9/runs?event=pull_request&head_sha="
+            + self.head
+        ):
+            return self.producer_rows
         assert path == "/repos/example/demo/actions/runs/42/artifacts"
-        return [self.item]
+        self.artifact_listed = True
+        return [self.item] if self.item else []
 
     def download(self, path, output):
         assert path == "/repos/example/demo/actions/artifacts/19/zip"
+        self.downloaded = True
         output.write(self.data)
         return len(self.data), "sha256:" + digest(self.data)
 
@@ -196,9 +207,15 @@ class NativeBindingTest(unittest.TestCase):
         older = dict(self.fx.gate, id=39, created_at="2025-12-01T00:00:00Z")
         self.fx.gate_rows = [older, self.fx.gate]
         self.fx.gate["conclusion"] = "failure"
-        with self.assertRaisesRegex(ValueError, "required workflow 11 run 44"):
-            self.load(required_workflow_ids=[11])
-        self.assertFalse(self.dest.exists())
+        versions = {}
+        proof, _, _, status = self.load(
+            required_workflow_ids=[11], gate_versions=versions
+        )
+        self.assertEqual(
+            (proof["stories"], status, versions), ([], "failure", {"11": [44, 2]})
+        )
+        self.assertFalse(self.fx.artifact_listed)
+        self.assertFalse(self.fx.downloaded)
 
     def test_missing_stale_or_modified_required_workflow_blocks_publication(self):
         for change in (
@@ -230,6 +247,76 @@ class NativeBindingTest(unittest.TestCase):
                     self.load(required_workflow_ids=[11])
                 self.assertFalse(self.dest.exists())
 
+    def test_native_failure_uses_only_verified_metadata(self):
+        self.fx.run["conclusion"] = "failure"
+        self.fx.evidence["stories"][0]["title"] = "untrusted title"
+        self.fx.pack()
+        proof, _, head, status = self.load()
+        self.assertEqual(
+            (proof["stories"], head, status), ([], self.fx.head, "failure")
+        )
+        self.assertFalse(self.fx.artifact_listed)
+        self.assertFalse(self.fx.downloaded)
+        self.assertNotIn("untrusted title", (self.dest / "evidence.json").read_text())
+
+    def test_success_without_named_artifact_replaces_obsolete_evidence(self):
+        self.fx.item = None
+        proof, _, _, status = self.load()
+        self.assertEqual((proof["stories"], status), ([], "success"))
+        self.assertTrue(self.fx.artifact_listed)
+        self.assertFalse(self.fx.downloaded)
+
+    def test_verified_manifest_with_only_missing_stories_has_no_media(self):
+        self.fx.story.update(
+            status="missing",
+            webm="",
+            gif="",
+            webm_sha256="",
+            gif_sha256="",
+            frames=0,
+            bright_ratio=0.0,
+        )
+        self.fx.pack()
+        proof, _, _, status = self.load()
+        self.assertEqual(
+            (proof["stories"][0]["status"], status), ("missing", "success")
+        )
+        self.assertEqual([file.name for file in self.dest.iterdir()], ["evidence.json"])
+
+    def test_failed_run_cannot_issue_stale_notice_for_fork_or_changed_workflow(self):
+        self.fx.run["conclusion"] = "failure"
+        fork = dict(self.fx.pr["base"]["repo"], id=99)
+        self.fx.pr["head"]["repo"] = fork
+        self.fx.run["head_repository"] = fork
+        self.fx.run["pull_requests"][0]["head"]["repo"] = fork
+        with self.assertRaisesRegex(ValueError, "same-repository"):
+            self.load()
+        self.assertFalse(self.dest.exists())
+        self.fx = Fixture()
+        self.fx.run["conclusion"] = "failure"
+        self.fx.active_blob = "d" * 40
+        with self.assertRaisesRegex(ValueError, "workflow differs"):
+            self.load()
+        self.assertFalse(self.fx.artifact_listed)
+
+    def test_older_producer_run_cannot_demote_newer_result(self):
+        self.fx.run["conclusion"] = "failure"
+        self.fx.producer_rows.append(
+            dict(self.fx.run, id=90, created_at="2026-01-03T01:00:00Z")
+        )
+        with self.assertRaisesRegex(ValueError, "newer recording workflow run"):
+            self.load()
+        self.assertFalse(self.fx.artifact_listed)
+
+    def test_missing_required_pr_link_is_explicit(self):
+        self.fx.run["pull_requests"] = []
+        with self.assertRaisesRegex(
+            ValueError, "lacks an unambiguous native pull request"
+        ):
+            app_run._required_gates(
+                self.fx, "/repos/" + self.fx.repo, self.fx.repo, 8, self.fx.run, [11]
+            )
+
     def test_workflow_override_must_match_reviewed_blob(self):
         self.fx.active_blob = "d" * 40
         with self.assertRaisesRegex(ValueError, "workflow differs"):
@@ -240,7 +327,7 @@ class NativeBindingTest(unittest.TestCase):
 
     def test_fail_closed_on_wrong_run_attempt_artifact_or_pr(self):
         for target, key, value in (
-            ("run", "conclusion", "failure"),
+            ("run", "conclusion", "unknown-native-value"),
             ("run", "workflow_id", 12),
             ("run", "event", "push"),
             ("run", "pull_requests", []),
@@ -309,6 +396,18 @@ class ClientTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 app_run._asset_url(url)
+
+    def test_api_server_time_comes_from_github_date(self):
+        api = app_run.GitHubAPI("test")
+
+        def response(req, timeout):
+            result = io.BytesIO(b"{}")
+            result.headers = {"Date": "Sun, 06 Nov 1994 08:49:37 GMT"}
+            return result
+
+        api._open = response
+        api.request("GET", "/repos/example/demo")
+        self.assertEqual(api.server_time, 784111777)
 
     def test_pages_read_next_page_and_preserve_query(self):
         api = app_run.GitHubAPI("test")

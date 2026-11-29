@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from evidence_schema import MIN_BRIGHT_RATIO, MIN_FRAMES
+
 
 def copy_media(directory, output, record, source_key, kind, story_id):
     source_name = record[source_key + "_file"]
@@ -46,7 +48,7 @@ def pack(source, output, envelope):
             if recording.get("status", "implemented") == "implemented":
                 frames = recording["frames"]
                 ratio = float(recording["bright_ratio"])
-                if frames < 20 or not 0.005 <= ratio <= 1:
+                if frames < MIN_FRAMES or not MIN_BRIGHT_RATIO <= ratio <= 1:
                     raise ValueError("recording failed the full-video measurement")
                 row["webm"], row["webm_sha256"] = copy_media(path.parent, output, recording, "video", "webm", story_id)
                 row["gif"], row["gif_sha256"] = copy_media(path.parent, output, recording, "gif", "gif", story_id)

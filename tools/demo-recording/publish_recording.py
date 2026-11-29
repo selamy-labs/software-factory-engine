@@ -39,15 +39,16 @@ def run(args, token_pipe, *, make_api, load_run, publish):
     api.verify_bot(args.app_slug, args.app_id)
     with tempfile.TemporaryDirectory(prefix="recording-publisher-") as tmp:
         directory = Path(tmp)
+        gate_versions = {}
         evidence, created, head, conclusion = load_run(
             api, repo=args.repo, pr_number=args.pr, run_id=args.run, attempt=args.attempt,
             workflow_id=args.workflow_id, artifact_name=args.artifact, evidence_prefix=args.prefix,
             destination=directory, checkout_mode=args.checkout,
-            required_workflow_ids=tuple(args.required_workflow_id),
+            required_workflow_ids=tuple(args.required_workflow_id), gate_versions=gate_versions,
             **({"workflow_blob_sha": args.workflow_blob_sha} if args.workflow_blob_sha else {}),
         )
         return publish(api, args.repo, args.pr, evidence, directory, app_id=args.app_id,
-                       run_created_at=created, current_head=head, conclusion=conclusion)
+                       run_created_at=created, current_head=head, conclusion=conclusion, gate_versions=gate_versions)
 
 
 def main(argv):
