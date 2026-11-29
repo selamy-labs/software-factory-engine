@@ -7,7 +7,7 @@ from publish_recording import arguments, run
 class TrustedInvocationTest(unittest.TestCase):
     def setUp(self):
         self.args = arguments(["--repo", "example/widgets", "--app-slug", "example-publisher", "--app-id", "123", "--pr", "4", "--run", "5",
-                               "--attempt", "2", "--workflow-id", "6", "--artifact", "story-evidence-2",
+                               "--attempt", "2", "--workflow-id", "6", "--required-workflow-id", "17", "--required-workflow-id", "18", "--artifact", "story-evidence-2",
                                "--prefix", "receipt", "--checkout", "merge"])
 
     def test_binds_the_native_result_and_cleans_the_extraction(self):
@@ -29,6 +29,7 @@ class TrustedInvocationTest(unittest.TestCase):
             self.assertIs(api, api_client)
             self.assertEqual(kw["repo"], "example/widgets")
             self.assertEqual(kw["workflow_id"], 6)
+            self.assertEqual(kw["required_workflow_ids"], (17, 18))
             self.assertEqual(kw["checkout_mode"], "merge")
             self.assertEqual(kw["artifact_name"], "story-evidence-2")
             self.assertEqual(kw["evidence_prefix"], "receipt")

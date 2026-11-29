@@ -23,6 +23,7 @@ def arguments(argv):
     parser.add_argument("--run", type=positive, required=True)
     parser.add_argument("--attempt", type=positive, required=True)
     parser.add_argument("--workflow-blob-sha")
+    parser.add_argument("--required-workflow-id", action="append", type=positive, default=[])
     parser.add_argument("--workflow-id", type=positive, required=True)
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--prefix", default="")
@@ -42,6 +43,7 @@ def run(args, token_pipe, *, make_api, load_run, publish):
             api, repo=args.repo, pr_number=args.pr, run_id=args.run, attempt=args.attempt,
             workflow_id=args.workflow_id, artifact_name=args.artifact, evidence_prefix=args.prefix,
             destination=directory, checkout_mode=args.checkout,
+            required_workflow_ids=tuple(args.required_workflow_id),
             **({"workflow_blob_sha": args.workflow_blob_sha} if args.workflow_blob_sha else {}),
         )
         return publish(api, args.repo, args.pr, evidence, directory, app_id=args.app_id,

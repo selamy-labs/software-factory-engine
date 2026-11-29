@@ -115,7 +115,14 @@ class GitHubAPI:
         for page in range(1, 101):
             query.update(page=page, per_page=100)
             value = self.request("GET", parts.path + "?" + parse.urlencode(query))
-            rows = value["artifacts"] if isinstance(value, dict) else value
+            if isinstance(value, dict):
+                rows = (
+                    value["workflow_runs"]
+                    if parts.path.endswith("/runs")
+                    else value["artifacts"]
+                )
+            else:
+                rows = value
             if not isinstance(rows, list):
                 raise ValueError("unexpected GitHub collection")
             yield from rows
@@ -245,6 +252,50 @@ def _native_binding(
     return run, head, tested if checkout_mode == "merge" else head
 
 
+def _required_gates(api, root, repo, pr_number, producer, required_ids):
+    head = producer["head_sha"]
+    source_pr = next(
+        pr for pr in producer["pull_requests"] if pr["number"] == pr_number
+    )
+    for workflow_id in required_ids:
+        path = f"{root}/actions/workflows/{workflow_id}/runs?event=pull_request&head_sha={head}"
+        matches = []
+        for run in api.pages(path):
+            # A head can appear on multiple PRs. An unassociated run cannot
+            # safely be ignored in favour of an older green attempt.
+            if not run["pull_requests"]:
+                raise ValueError(f"required workflow {workflow_id} has an unbound run")
+            if any(pr["id"] == source_pr["id"] for pr in run["pull_requests"]):
+                matches.append(run)
+        if not matches:
+            raise ValueError(f"required workflow {workflow_id} has no current PR run")
+        latest = max(
+            matches, key=lambda run: (_timestamp(run["created_at"]), run["id"])
+        )
+        try:
+            gate, current_head, _ = _native_binding(
+                api,
+                root,
+                repo,
+                pr_number,
+                latest["id"],
+                latest["run_attempt"],
+                workflow_id,
+                "head",
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"required workflow {workflow_id} run {latest['id']}: {exc}"
+            ) from exc
+        gate_pr = next(
+            pr for pr in gate["pull_requests"] if pr["id"] == source_pr["id"]
+        )
+        if current_head != head or gate_pr["base"]["sha"] != source_pr["base"]["sha"]:
+            raise ValueError(
+                f"required workflow {workflow_id} was tested on a different revision"
+            )
+
+
 def _artifact(api, root, run, name):
     rows = [
         row
@@ -372,6 +423,7 @@ def load_run(
     destination,
     checkout_mode="head",
     workflow_blob_sha=None,
+    required_workflow_ids=(),
 ):
     """Stage verified evidence in an empty or nonexistent destination on a trusted host.
 
@@ -386,6 +438,12 @@ def load_run(
         type(i) is not int or i <= 0 for i in (pr_number, run_id, attempt, workflow_id)
     ):
         raise ValueError("invalid selectors")
+    if (
+        not isinstance(required_workflow_ids, (list, tuple))
+        or any(type(w) is not int or w <= 0 for w in required_workflow_ids)
+        or len(set(required_workflow_ids)) != len(required_workflow_ids)
+    ):
+        raise ValueError("invalid required workflow IDs")
     prefix = evidence_prefix.rstrip("/")
     if prefix and not re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*", prefix):
         raise ValueError("invalid artifact prefix")
@@ -426,6 +484,7 @@ def load_run(
             raise ValueError(
                 "evidence metadata contradicts GitHub run or checkout strategy"
             )
+        _required_gates(api, root, repo, pr_number, run, required_workflow_ids)
         _timestamp(run["created_at"])
         os.replace(staging, dest)
     return evidence, run["created_at"], head, run["conclusion"]

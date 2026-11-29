@@ -190,6 +190,8 @@ func isConstructorAuthorized(name string, pc pkgContext) bool {
 		return pc.isTrustedRepo
 	case "NewShellProgram", "NewRunnerProgram":
 		return pc.pkgPath == "github.com/selamy-labs/software-factory-engine/internal/runner"
+	case "NewRecordingPythonProgram":
+		return pc.pkgPath == "github.com/selamy-labs/software-factory-engine/cmd/recording-publisher"
 	case "NewGHProgram":
 		return pc.pkgPath == "github.com/selamy-labs/software-factory-engine/cmd/factoryboard"
 	case "NewLauncherProgram", "NewPodmanProgram":

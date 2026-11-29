@@ -9,6 +9,7 @@ go_library(
         "//internal/credentials",
         "//internal/gcp",
         "//internal/github",
+        "//internal/procrun",
     ],
 )
 

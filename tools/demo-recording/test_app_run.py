@@ -77,6 +77,10 @@ class Fixture:
         self.commit = dict(
             sha=self.merge, parents=[dict(sha=self.base), dict(sha=self.head)]
         )
+        self.gate = copy.deepcopy(self.run)
+        self.gate.update(id=44, workflow_id=11, path=".github/workflows/quality.yml")
+        self.gate_rows = [self.gate]
+        self.gate_blob = "e" * 40
         self.active_blob = "e" * 40
         self.item = dict(
             id=19,
@@ -107,16 +111,28 @@ class Fixture:
     def request(self, method, path, payload=None):
         assert method == "GET"
         if "/contents/" in path:
-            sha = "e" * 40 if path.endswith("ref=main") else self.active_blob
-            return dict(type="file", path=".github/workflows/ci.yml", sha=sha)
+            file = path.split("/contents/")[1].split("?")[0]
+            current_blob = (
+                self.gate_blob if file.endswith("quality.yml") else self.active_blob
+            )
+            sha = "e" * 40 if path.endswith("ref=main") else current_blob
+            return dict(type="file", path=file, sha=sha)
         return {
             "/pulls/8": self.pr,
             "/actions/runs/42": self.latest,
+            "/actions/runs/44": self.gate,
+            "/actions/runs/44/attempts/2": self.gate,
             "/actions/runs/42/attempts/2": self.run,
             "/git/commits/" + self.merge: self.commit,
         }[path.removeprefix("/repos/example/demo")]
 
     def pages(self, path):
+        if (
+            path
+            == "/repos/example/demo/actions/workflows/11/runs?event=pull_request&head_sha="
+            + self.head
+        ):
+            return self.gate_rows
         assert path == "/repos/example/demo/actions/runs/42/artifacts"
         return [self.item]
 
@@ -172,6 +188,47 @@ class NativeBindingTest(unittest.TestCase):
         self.assertEqual(
             self.load(checkout_mode="merge")[0]["tested_sha"], self.fx.merge
         )
+
+    def test_completed_required_workflow_on_same_pr(self):
+        self.assertEqual(self.load(required_workflow_ids=[11])[3], "success")
+
+    def test_required_workflow_uses_latest_run_even_when_older_run_passed(self):
+        older = dict(self.fx.gate, id=39, created_at="2025-12-01T00:00:00Z")
+        self.fx.gate_rows = [older, self.fx.gate]
+        self.fx.gate["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "required workflow 11 run 44"):
+            self.load(required_workflow_ids=[11])
+        self.assertFalse(self.dest.exists())
+
+    def test_missing_stale_or_modified_required_workflow_blocks_publication(self):
+        for change in (
+            "missing",
+            "head",
+            "base",
+            "event",
+            "workflow",
+            "ambiguous",
+            "pending",
+        ):
+            with self.subTest(change=change):
+                self.fx = Fixture()
+                if change == "missing":
+                    self.fx.gate_rows = []
+                if change == "head":
+                    self.fx.gate["head_sha"] = "f" * 40
+                if change == "base":
+                    self.fx.gate["pull_requests"][0]["base"]["sha"] = "f" * 40
+                if change == "event":
+                    self.fx.gate["event"] = "push"
+                if change == "workflow":
+                    self.fx.gate_blob = "a" * 40
+                if change == "ambiguous":
+                    self.fx.gate["pull_requests"] = []
+                if change == "pending":
+                    self.fx.gate["status"] = "in_progress"
+                with self.assertRaises(ValueError):
+                    self.load(required_workflow_ids=[11])
+                self.assertFalse(self.dest.exists())
 
     def test_workflow_override_must_match_reviewed_blob(self):
         self.fx.active_blob = "d" * 40

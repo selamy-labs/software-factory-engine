@@ -9,12 +9,15 @@ Mount a read-only JSON object at `/etc/factory/recording-targets.json`. Each key
   "example-org/example-repo": {
     "app_slug": "example-factory-publisher",
     "workflow_id": 1234,
+    "required_workflow_ids": [5678],
     "artifact": "story-evidence-{attempt}",
     "prefix": "",
     "checkout": "head"
   }
 }
 ```
+
+Use `workflow_id` for the workflow that uploads the artifact. When another workflow runs mandatory CI, list its numeric ID in `required_workflow_ids`. In this example the publisher also waits for the native CI workflow 5678 to finish successfully for the same PR head and base. An omitted or empty list suits a producer that runs all mandatory checks itself.
 
 The loader compares the tested workflow file with the default branch. To authorize a reviewed workflow change before merge, set the optional `workflow_blob_sha` to the full Git blob ID of the reviewed file. For an Actions test merge, set `checkout` to `merge`. For evidence in an upload containing additional receipts, set `prefix` to the directory containing the recording envelope. Configure `FACTORY_PUBLISHER_APP_ID` and the `FACTORY_PUBLISHER_APP_KEY_SECRET` Secret Manager reference on the job. The runtime identity needs access to that key. Install the App for each selected repository with Actions read, Contents write and Pull requests write. Protect the `demo-evidence/pr-*` media branches so the publisher is their sole writer.
 

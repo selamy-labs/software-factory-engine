@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -40,7 +41,7 @@ func TestLaunchesOnlyConfiguredTargetWithPrivateCredential(t *testing.T) {
 	if run(args, l, io.Discard) == 0 {
 		t.Fatal("accepted missing policy")
 	}
-	policy := `{"example/widgets":{"app_slug":"example-publisher","workflow_id":11,"artifact":"story-{attempt}","checkout":"merge","workflow_blob_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`
+	policy := `{"example/widgets":{"app_slug":"example-publisher","workflow_id":11,"artifact":"story-{attempt}","checkout":"merge","required_workflow_ids":[71,72],"workflow_blob_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`
 	if err := os.WriteFile(l.policy, []byte(policy), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestLaunchesOnlyConfiguredTargetWithPrivateCredential(t *testing.T) {
 	program := `import os,sys
 assert sys.stdin.read() == "installation-fixture"
 assert all("installation-fixture" not in item for item in list(os.environ.values()) + sys.argv)
-assert sys.argv[-2:] == ["--workflow-blob-sha", "b" * 40]
+assert sys.argv[-6:] == ["--workflow-blob-sha", "b" * 40, "--required-workflow-id", "71", "--required-workflow-id", "72"]
 assert not os.environ.get("FACTORY_PUBLISHER_APP_ID")
 `
 	if err := os.WriteFile(l.program, []byte(program), 0600); err != nil {
@@ -76,5 +77,37 @@ assert not os.environ.get("FACTORY_PUBLISHER_APP_ID")
 		if err := l.execute(ctx, args); err == nil {
 			t.Fatal("accepted invalid private policy")
 		}
+	}
+}
+
+func TestRequiredWorkflowsFailClosed(t *testing.T) {
+	args := []string{"example/widgets", "4", "5", "2"}
+	for _, value := range []string{"null", "1", "[false]", "[0]", "[-1]", "[89,89]", "[2.5]"} {
+		policy := []byte(`{"example/widgets":{"app_slug":"example-publisher","workflow_id":11,"artifact":"story-{attempt}","checkout":"head","required_workflow_ids":` + value + `}}`)
+		if _, err := invocation(policy, args, 42); err == nil {
+			t.Errorf("accepted required_workflow_ids=%s", value)
+		}
+	}
+}
+
+func TestChildCannotDiscloseItsPipeOnFailure(t *testing.T) {
+	// Arrange
+	script := filepath.Join(t.TempDir(), "runner.py")
+	token := "synthetic-test-value"
+	for _, exit := range []string{"1", "0"} {
+		content := "import sys\nvalue=sys.stdin.read()\nprint(value)\nprint(value,file=sys.stderr)\nsys.exit(" + exit + ")"
+		if err := os.WriteFile(script, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		// Act
+		err := runPublisher(context.Background(), script, nil, token, &output)
+		// Assert
+		if err == nil || strings.Contains(err.Error(), token) || output.Len() != 0 {
+			t.Fatal("credential reached output")
+		}
+	}
+	if err := runPublisher(context.Background(), script, nil, strings.Repeat("x", 8193), io.Discard); err == nil {
+		t.Fatal("accepted oversized credential")
 	}
 }

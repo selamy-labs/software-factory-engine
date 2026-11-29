@@ -167,6 +167,7 @@ func newFakeImporter() *fakeImporter {
 	procPkg.Scope().Insert(types.NewTypeName(token.NoPos, procPkg, "Program", progNamed))
 	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewGitProgram", sigNewProg))
 	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewGHProgram", sigNewProg))
+	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewRecordingPythonProgram", sigNewProg))
 	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewShellProgram", sigNewProg))
 	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewDuProgram", sigNewProg))
 	procPkg.Scope().Insert(types.NewFunc(token.NoPos, procPkg, "NewBazelProgram", sigPathProg))
@@ -879,5 +880,19 @@ func TestGHConstructorRestrictedToBoard(t *testing.T) {
 	// Assert
 	if len(bad) == 0 || len(good) != 0 {
 		t.Fatalf("bad=%v good=%v", bad, good)
+	}
+}
+
+func TestRecordingPythonRestrictedToPublisher(t *testing.T) {
+	// Arrange
+	source := `package publisher
+ import "github.com/selamy-labs/software-factory-engine/internal/procrun"
+ func Run(){_ = procrun.NewRecordingPythonProgram()}`
+	// Act
+	bad := runAnalyzerOnSource(t, "github.com/selamy-labs/software-factory-engine/core", "publisher.go", source)
+	good := runAnalyzerOnSource(t, "github.com/selamy-labs/software-factory-engine/cmd/recording-publisher", "publisher.go", source)
+	// Assert
+	if len(bad) == 0 || len(good) != 0 {
+		t.Fatalf("unauthorized=%v authorized=%v", bad, good)
 	}
 }

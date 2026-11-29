@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/selamy-labs/software-factory-engine/internal/credentials"
 	"github.com/selamy-labs/software-factory-engine/internal/gcp"
 	"github.com/selamy-labs/software-factory-engine/internal/github"
+	"github.com/selamy-labs/software-factory-engine/internal/procrun"
 )
 
 const policyPath = "/etc/factory/recording-targets.json"
@@ -26,13 +26,34 @@ const runnerPath = "/opt/factory/recording/publish_recording.py"
 
 var repoKey = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
+// An absent list leaves the producer as the only workflow. Explicit policy
+// input must be an array of distinct positive native workflow IDs.
+type workflowIDs []int64
+
+func (w *workflowIDs) UnmarshalJSON(data []byte) error {
+	var ids []int64
+	if err := json.Unmarshal(data, &ids); err != nil || ids == nil {
+		return errors.New("required_workflow_ids must be an array of integers")
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return errors.New("required workflow IDs must be positive and distinct")
+		}
+		seen[id] = true
+	}
+	*w = ids
+	return nil
+}
+
 type target struct {
-	WorkflowBlobSHA string `json:"workflow_blob_sha"`
-	AppSlug         string `json:"app_slug"`
-	WorkflowID      int64  `json:"workflow_id"`
-	Artifact        string `json:"artifact"`
-	Prefix          string `json:"prefix"`
-	Checkout        string `json:"checkout"`
+	RequiredWorkflows workflowIDs `json:"required_workflow_ids"`
+	WorkflowBlobSHA   string      `json:"workflow_blob_sha"`
+	AppSlug           string      `json:"app_slug"`
+	WorkflowID        int64       `json:"workflow_id"`
+	Artifact          string      `json:"artifact"`
+	Prefix            string      `json:"prefix"`
+	Checkout          string      `json:"checkout"`
 }
 
 func validateRequest(args []string, appID int64) error {
@@ -77,13 +98,15 @@ func invocation(policy []byte, args []string, appID int64) ([]string, error) {
 		}
 		childArgs = append(childArgs, "--workflow-blob-sha", t.WorkflowBlobSHA)
 	}
+	for _, id := range t.RequiredWorkflows {
+		childArgs = append(childArgs, "--required-workflow-id", strconv.FormatInt(id, 10))
+	}
 	return childArgs, nil
 }
 
 // The deployed launcher fixes the policy, script, interpreter and identity.
 type launcher struct {
 	policy  string
-	python  string
 	program string
 	appID   int64
 	mint    func(context.Context, string, string) (string, error)
@@ -92,7 +115,7 @@ type launcher struct {
 func deployed() launcher {
 	appID, _ := strconv.ParseInt(credentials.Getenv(credentials.KeyFactoryPublisherAppID), 10, 64)
 	client := github.Client{App: &github.App{ID: appID, KeySecret: credentials.Getenv(credentials.KeyFactoryPublisherAppKeySecret), Secrets: &gcp.SecretManager{Tokens: &gcp.Metadata{}}}}
-	return launcher{policy: policyPath, python: "/usr/bin/python3", program: runnerPath, appID: appID, mint: client.RecordingToken}
+	return launcher{policy: policyPath, program: runnerPath, appID: appID, mint: client.RecordingToken}
 }
 
 func (l launcher) execute(ctx context.Context, args []string) error {
@@ -109,12 +132,31 @@ func (l launcher) execute(ctx context.Context, args []string) error {
 	if err != nil {
 		return errors.New("could not mint scoped recording token for the configured repository")
 	}
-	child := exec.CommandContext(ctx, l.python, append([]string{"-E", "-s", "-B", l.program}, childArgs...)...)
-	child.Env = []string{"PATH=/usr/bin:/bin", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"}
-	child.Stdin = strings.NewReader(token)
-	child.Stdout = os.Stdout
-	child.Stderr = os.Stderr
-	return child.Run()
+	return runPublisher(ctx, l.program, childArgs, token, os.Stdout)
+}
+
+// Only the trusted child receives this credential. Discard its diagnostics and
+// emit output only after a successful exit so failures cannot echo the pipe.
+func runPublisher(ctx context.Context, script string, args []string, token string, output io.Writer) error {
+	if len(token) == 0 || len(token) > 8192 {
+		return errors.New("invalid recording token size")
+	}
+	var stdout bytes.Buffer
+	options := procrun.Options{
+		Env:   []string{"PATH=/usr/bin:/bin", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"},
+		Stdin: strings.NewReader(token), Stdout: &stdout, Stderr: io.Discard,
+		Timeout: 10 * time.Minute, WaitDelay: time.Second,
+	}
+	childArgs := append([]string{"-E", "-s", "-B", script}, args...)
+	result, err := procrun.Run(ctx, options, procrun.NewRecordingPythonProgram(), childArgs...)
+	if err != nil {
+		return fmt.Errorf("recording subprocess failed (exit %d)", result.ExitCode)
+	}
+	if bytes.Contains(stdout.Bytes(), []byte(token)) {
+		return errors.New("recording result contained credential material")
+	}
+	_, err = stdout.WriteTo(output)
+	return err
 }
 
 func run(args []string, l launcher, stderr io.Writer) int {
