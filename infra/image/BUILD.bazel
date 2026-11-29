@@ -79,6 +79,7 @@ _RECORDING_PYTHON_PACKAGES = [
 flatten(
     name = "recording_python_layer",
     compress = "gzip",
+    deduplicate = True,
     tags = _MANUAL,
     tars = ["@worker//{}:data".format(p) for p in _RECORDING_PYTHON_PACKAGES],
 )
