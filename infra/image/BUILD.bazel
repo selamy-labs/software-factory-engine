@@ -65,6 +65,57 @@ oci_image(
     user = "65532:65532",
 )
 
+# A separate operator-invoked job executes only the recording publisher.
+# Its Debian runtime and certs come from the same locked snapshot as the worker.
+_RECORDING_PYTHON_PACKAGES = [
+    "libpython3.11-minimal",
+    "libpython3.11-stdlib",
+    "libssl3",
+    "python3-minimal",
+    "python3.11",
+    "python3.11-minimal",
+]
+
+flatten(
+    name = "recording_python_layer",
+    compress = "gzip",
+    tags = _MANUAL,
+    tars = ["@worker//{}:data".format(p) for p in _RECORDING_PYTHON_PACKAGES],
+)
+
+pkg_tar(
+    name = "recording_publisher_layer",
+    extension = "tar.gz",
+    files = {
+        "//cmd/recording-publisher": "/recording-publisher",
+        "//tools/demo-recording:app_run.py": "/opt/factory/recording/app_run.py",
+        "//tools/demo-recording:app_writer.py": "/opt/factory/recording/app_writer.py",
+        "//tools/demo-recording:comment_renderer.py": "/opt/factory/recording/comment_renderer.py",
+        "//tools/demo-recording:evidence_schema.py": "/opt/factory/recording/evidence_schema.py",
+        "//tools/demo-recording:publish_recording.py": "/opt/factory/recording/publish_recording.py",
+    },
+    mode = "0555",
+)
+
+oci_image(
+    name = "recording_publisher_image",
+    base = "@debian_bookworm_slim_linux_amd64",
+    entrypoint = ["/recording-publisher"],
+    tags = _MANUAL,
+    tars = [
+        ":recording_python_layer",
+        ":cacerts",
+        ":recording_publisher_layer",
+    ],
+    user = "65532:65532",
+)
+
+oci_push(
+    name = "push_recording_publisher",
+    image = ":recording_publisher_image",
+    tags = _MANUAL,
+)
+
 # Every package MODULE.bazel adds to the base image. Scanners read the base
 # image's dpkg status file and this status.d; image_test holds this list to the
 # locked set. `@worker//:flat` is not used: its status file would replace the
@@ -364,6 +415,7 @@ go_test(
         ":push_controller",
         ":push_publisher",
         ":push_worker",
+        ":recording_publisher_image",
         ":worker_image",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",

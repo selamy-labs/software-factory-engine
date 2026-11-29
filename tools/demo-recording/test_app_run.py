@@ -1,0 +1,273 @@
+import copy
+import hashlib
+import io
+import json
+import stat
+import tempfile
+import unittest
+import warnings
+import zipfile
+from pathlib import Path
+from urllib import error
+
+import app_run
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Fixture:
+    def __init__(self):
+        self.head, self.base, self.merge = "a" * 40, "b" * 40, "c" * 40
+        self.repo = "example/demo"
+        self.expected_media = {
+            "scene.webm": b"\x1a\x45\xdf\xa3test",
+            "scene.gif": b"GIF89atest",
+        }
+        self.story = dict(
+            id="scene",
+            title="Save",
+            issue_or_spec="#8",
+            status="verified",
+            webm="scene.webm",
+            gif="scene.gif",
+            webm_sha256=digest(self.expected_media["scene.webm"]),
+            gif_sha256=digest(self.expected_media["scene.gif"]),
+            bright_ratio=0.5,
+            frames=30,
+            transport_receipt="synthetic call",
+        )
+        self.evidence = dict(
+            schema_version="v1",
+            repo=self.repo,
+            pr_number=8,
+            pr_head_sha=self.head,
+            tested_sha=self.head,
+            run_id="42",
+            run_attempt=2,
+            stories=[self.story],
+        )
+        repository = dict(full_name=self.repo, id=73, default_branch="main")
+        self.pr = dict(
+            id=80,
+            number=8,
+            state="open",
+            merge_commit_sha=self.merge,
+            base=dict(repo=repository, sha=self.base),
+            head=dict(repo=repository, sha=self.head),
+        )
+        self.run = dict(
+            id=42,
+            path=".github/workflows/ci.yml",
+            run_attempt=2,
+            workflow_id=9,
+            status="completed",
+            conclusion="success",
+            event="pull_request",
+            repository=repository,
+            head_repository=repository,
+            head_sha=self.head,
+            pull_requests=[copy.deepcopy(self.pr)],
+            created_at="2026-01-01T01:00:00Z",
+            run_started_at="2026-01-02T01:00:00Z",
+            updated_at="2026-01-02T01:30:00Z",
+        )
+        self.latest = {"id": 42, "run_attempt": 2}
+        self.commit = dict(
+            sha=self.merge, parents=[dict(sha=self.base), dict(sha=self.head)]
+        )
+        self.active_blob = "e" * 40
+        self.item = dict(
+            id=19,
+            name="evidence-2",
+            created_at="2026-01-02T01:20:00Z",
+            expired=False,
+            workflow_run=dict(
+                id=42, head_sha=self.head, repository_id=73, head_repository_id=73
+            ),
+        )
+        self.pack()
+
+    def pack(self, extra=None):
+        data = io.BytesIO()
+        with warnings.catch_warnings(), zipfile.ZipFile(data, "w") as archive:
+            warnings.simplefilter("ignore", UserWarning)
+            archive.writestr("receipt.json", "{}")
+            archive.writestr("bundle/evidence.json", json.dumps(self.evidence))
+            for key, value in self.expected_media.items():
+                archive.writestr("bundle/" + key, value)
+            if extra:
+                archive.writestr(extra, b"unrelated")
+        self.data = data.getvalue()
+        self.item.update(
+            digest="sha256:" + digest(self.data), size_in_bytes=len(self.data)
+        )
+
+    def request(self, method, path, payload=None):
+        assert method == "GET"
+        if "/contents/" in path:
+            sha = "e" * 40 if path.endswith("ref=main") else self.active_blob
+            return dict(type="file", path=".github/workflows/ci.yml", sha=sha)
+        return {
+            "/pulls/8": self.pr,
+            "/actions/runs/42": self.latest,
+            "/actions/runs/42/attempts/2": self.run,
+            "/git/commits/" + self.merge: self.commit,
+        }[path.removeprefix("/repos/example/demo")]
+
+    def pages(self, path):
+        assert path == "/repos/example/demo/actions/runs/42/artifacts"
+        return [self.item]
+
+    def download(self, path, output):
+        assert path == "/repos/example/demo/actions/artifacts/19/zip"
+        output.write(self.data)
+        return len(self.data), "sha256:" + digest(self.data)
+
+
+class NativeBindingTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dest = Path(self.temp.name) / "bundle"
+        self.fx = Fixture()
+
+    def load(self, **overrides):
+        args = dict(
+            repo="example/demo",
+            pr_number=8,
+            run_id=42,
+            attempt=2,
+            workflow_id=9,
+            artifact_name="evidence-2",
+            evidence_prefix="bundle",
+            destination=self.dest,
+        )
+        args.update(overrides)
+        return app_run.load_run(self.fx, **args)
+
+    def test_success_returns_immutable_run_time_and_only_named_files(self):
+        self.dest.mkdir()
+        evidence, created, head, conclusion = self.load()
+        self.assertEqual(
+            (created, head, conclusion),
+            ("2026-01-01T01:00:00Z", self.fx.head, "success"),
+        )
+        self.assertEqual(evidence, self.fx.evidence)
+        self.assertEqual(
+            {p.name for p in self.dest.iterdir()},
+            {"scene.gif", "scene.webm", "evidence.json"},
+        )
+
+    def test_merge_checkout_validates_commit_and_both_native_parents(self):
+        self.fx.evidence["tested_sha"] = self.fx.merge
+        self.fx.pack()
+        with self.assertRaises(ValueError):
+            self.load()
+        self.fx.commit["parents"].reverse()
+        with self.assertRaises(ValueError):
+            self.load(checkout_mode="merge")
+        self.fx.commit["parents"].reverse()
+        self.assertEqual(
+            self.load(checkout_mode="merge")[0]["tested_sha"], self.fx.merge
+        )
+
+    def test_workflow_override_must_match_reviewed_blob(self):
+        self.fx.active_blob = "d" * 40
+        with self.assertRaisesRegex(ValueError, "workflow differs"):
+            self.load()
+        self.assertEqual(
+            self.load(workflow_blob_sha=self.fx.active_blob)[2], self.fx.head
+        )
+
+    def test_fail_closed_on_wrong_run_attempt_artifact_or_pr(self):
+        for target, key, value in (
+            ("run", "conclusion", "failure"),
+            ("run", "workflow_id", 12),
+            ("run", "event", "push"),
+            ("run", "pull_requests", []),
+            ("latest", "run_attempt", 3),
+            ("item", "expired", True),
+            ("item", "created_at", "2026-01-01T01:01:00Z"),
+            ("item", "digest", "sha256:" + "0" * 64),
+            ("pr", "state", "closed"),
+        ):
+            with self.subTest(key=key):
+                self.fx = Fixture()
+                getattr(self.fx, target)[key] = value
+                with self.assertRaises(ValueError):
+                    self.load()
+                self.assertFalse(self.dest.exists())
+
+    def test_rejects_untrusted_media_provenance(self):
+        self.fx.evidence["tested_sha"] = "f" * 40
+        self.fx.pack()
+        with self.assertRaises(ValueError):
+            self.load()
+        self.fx.evidence["tested_sha"] = self.fx.head
+        self.fx.story["gif_sha256"] = "0" * 64
+        self.fx.pack()
+        with self.assertRaises(ValueError):
+            self.load()
+
+    def test_rejects_duplicate_or_unsafe_archives_even_outside_prefix(self):
+        symlink = zipfile.ZipInfo("link")
+        symlink.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for name in ("bundle/evidence.json", "../outside", "/outside", symlink):
+            with self.subTest(name=name):
+                self.fx.pack(name)
+                with self.assertRaises(ValueError):
+                    self.load()
+                self.assertFalse(self.dest.exists())
+
+
+class ClientTest(unittest.TestCase):
+    def test_redirect_omits_token_and_refuses_external_hosts(self):
+        api = app_run.GitHubAPI("test-installation-token")
+        seen = []
+
+        def open_response(req, timeout):
+            seen.append(req)
+            if len(seen) == 1:
+                raise error.HTTPError(
+                    req.full_url,
+                    302,
+                    "redirect",
+                    {"Location": "https://fixtures.blob.core.windows.net/example"},
+                    None,
+                )
+            return io.BytesIO(b"zip")
+
+        api._open = open_response
+        self.assertEqual(
+            api.download("/repos/example/demo/actions/artifacts/19/zip", io.BytesIO()),
+            (3, "sha256:" + digest(b"zip")),
+        )
+        self.assertIn("Authorization", seen[0].headers)
+        self.assertNotIn("Authorization", seen[1].headers)
+        for url in (
+            "https://other.example/file",
+            "http://fixtures.blob.core.windows.net/file",
+        ):
+            with self.assertRaises(ValueError):
+                app_run._asset_url(url)
+
+    def test_pages_read_next_page_and_preserve_query(self):
+        api = app_run.GitHubAPI("test")
+        paths = []
+
+        def respond(method, path):
+            paths.append(path)
+            return {"artifacts": [{}] * 100} if len(paths) == 1 else {"artifacts": [1]}
+
+        api.request = respond
+        self.assertEqual(
+            len(list(api.pages("/repos/example/demo/actions/artifacts?name=a"))), 101
+        )
+        self.assertIn("page=2", paths[-1])
+        self.assertIn("name=a", paths[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

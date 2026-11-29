@@ -126,6 +126,22 @@ jobs:
           hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL"
 
+      - name: Package verified story media for the Factory publisher
+        if: github.event_name == 'pull_request'
+        env:
+          DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
+          EVIDENCE: ${{ runner.temp }}/story-evidence
+        run: python3 tools/demo-recording/pack_recordings.py "$DEMO_OUTPUT" "$EVIDENCE"
+
+      - name: Upload story evidence
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: story-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/story-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish synthetic demo recordings
         id: demonstrations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

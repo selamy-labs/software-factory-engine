@@ -1,6 +1,10 @@
 package github
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"net/http"
+)
 
 // InstallationToken returns an installation token of the Client's App for
 // the repository's installation (cached and renewed like every token the
@@ -14,4 +18,33 @@ import "context"
 // artifact, a log or a worker's environment (constitution V).
 func (c *Client) InstallationToken(ctx context.Context, owner, repo string) (string, error) {
 	return c.token(ctx, owner, repo)
+}
+
+// RecordingToken mints a fresh token limited to a single repository and the
+// three permissions used by the trusted recording publisher. The broad
+// installation token cache is deliberately separate from this mint.
+func (c *Client) RecordingToken(ctx context.Context, owner, repo string) (string, error) {
+	id, err := c.InstallationForRepository(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	jwt, err := c.App.JWT(ctx)
+	if err != nil {
+		return "", err
+	}
+	request := map[string]any{
+		"repositories": []string{repo},
+		"permissions":  map[string]string{"actions": "read", "contents": "write", "pull_requests": "write"},
+	}
+	var reply struct {
+		Token string `json:"token"`
+	}
+	endpoint := fmt.Sprintf("%s/app/installations/%d/access_tokens", c.apiBase(), id)
+	if _, err := call(ctx, c.http(), http.MethodPost, endpoint, jwt, request, &reply); err != nil {
+		return "", err
+	}
+	if reply.Token == "" {
+		return "", fmt.Errorf("%w: empty recording token", ErrRemote)
+	}
+	return reply.Token, nil
 }

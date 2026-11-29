@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package selamy.factory.v1;
+
+option go_package = "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1;factoryv1";
+option java_multiple_files = true;
+option java_outer_classname = "StoryEvidenceProto";
+option java_package = "dev.selamy.factory.v1";
+
+// Untrusted evidence produced by a CI run. Consumers independently verify its
+// identity, media and native check before publishing it.
+message StoryEvidence {
+  // Contract version, currently v1.
+  string schema_version = 1 [json_name = "schema_version"];
+  // Repository in owner/name form.
+  string repo = 2;
+  // Pull request number.
+  int32 pr_number = 3 [json_name = "pr_number"];
+  // Pull request head commit.
+  string pr_head_sha = 4 [json_name = "pr_head_sha"];
+  // Commit actually checked out for testing.
+  string tested_sha = 5 [json_name = "tested_sha"];
+  // Source workflow run identifier, encoded as a ProtoJSON string.
+  int64 run_id = 6 [json_name = "run_id"];
+  // Source workflow attempt.
+  int32 run_attempt = 7 [json_name = "run_attempt"];
+  // Optional legacy producer claim; consumers must use the native run time.
+  string run_started_at = 8 [json_name = "run_started_at"];
+  // Optional legacy producer claim; consumers must use the native conclusion.
+  bool ci_passed = 9 [json_name = "ci_passed"];
+  // Story observations.
+  repeated StoryRecording stories = 10;
+}
+
+// One story's recording and media measurements.
+message StoryRecording {
+  // Stable story identifier.
+  string id = 1;
+  // Human-readable title.
+  string title = 2;
+  // Issue or specification reference.
+  string issue_or_spec = 3 [json_name = "issue_or_spec"];
+  // One of verified, failed or missing.
+  string status = 4;
+  // Artifact-relative WebM filename.
+  string webm = 5;
+  // Artifact-relative GIF filename.
+  string gif = 6;
+  // SHA-256 of WebM bytes.
+  string webm_sha256 = 7 [json_name = "webm_sha256"];
+  // SHA-256 of GIF bytes.
+  string gif_sha256 = 8 [json_name = "gif_sha256"];
+  // Fraction of bright pixels across decoded frames.
+  double bright_ratio = 9 [json_name = "bright_ratio"];
+  // Number of decoded frames.
+  int32 frames = 10;
+  // Transport receipt associated with this story, if any.
+  string transport_receipt = 11 [json_name = "transport_receipt"];
+}

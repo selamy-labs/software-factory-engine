@@ -1,0 +1,21 @@
+# Publish a CI recording
+
+The `//infra/image:recording_publisher_image` target builds a trusted one-shot job. It reads one successful native workflow attempt, validates its evidence and updates the Factory App's comment on that PR. A separate operator-controlled deployment selects which repositories, workflows and artifact paths the job can use.
+
+Mount a read-only JSON object at `/etc/factory/recording-targets.json`. Each key is an exact repository name. This example describes a workflow that tests the PR head and uploads to the root of an attempt-specific artifact.
+
+```json
+{
+  "example-org/example-repo": {
+    "app_slug": "example-factory-publisher",
+    "workflow_id": 1234,
+    "artifact": "story-evidence-{attempt}",
+    "prefix": "",
+    "checkout": "head"
+  }
+}
+```
+
+The loader compares the tested workflow file with the default branch. To authorize a reviewed workflow change before merge, set the optional `workflow_blob_sha` to the full Git blob ID of the reviewed file. For an Actions test merge, set `checkout` to `merge`. For evidence in an upload containing additional receipts, set `prefix` to the directory containing the recording envelope. Configure `FACTORY_PUBLISHER_APP_ID` and the `FACTORY_PUBLISHER_APP_KEY_SECRET` Secret Manager reference on the job. The runtime identity needs access to that key. Install the App for each selected repository with Actions read, Contents write and Pull requests write. Protect the `demo-evidence/pr-*` media branches so the publisher is their sole writer.
+
+Invoke the image with four positional arguments, for example `example-org/example-repo 7 98901 2` for PR 7, workflow run 98901, attempt 2. The launcher requests an ephemeral token for that single repository, hands it to the trusted Python writer over an anonymous pipe and prints the resulting comment ID and media commit. No deployment or scheduled invocation is part of public CI.

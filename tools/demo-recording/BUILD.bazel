@@ -1,6 +1,11 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 exports_files([
+    "publish_recording.py",
+    "evidence_schema.py",
+    "comment_renderer.py",
+    "app_writer.py",
+    "app_run.py",
     "cli.py",
     "editorial.py",
     "export_board.py",
@@ -58,4 +63,32 @@ sh_test(
     env = {
         "MEDIA_TOOL": "$(rootpath //tools/demo-recording/media)",
     },
+)
+
+sh_test(
+    name = "story_evidence_test",
+    size = "small",
+    srcs = ["story_evidence_test.sh"],
+    data = [
+        "comment_renderer.py",
+        "evidence_schema.py",
+        "pack_recordings.py",
+        "test_story_evidence_publisher.py",
+    ],
+)
+
+sh_test(
+    name = "trusted_recording_test",
+    size = "small",
+    srcs = ["app_recording_test.sh"],
+    data = [
+        "app_run.py",
+        "app_writer.py",
+        "comment_renderer.py",
+        "evidence_schema.py",
+        "publish_recording.py",
+        "test_app_run.py",
+        "test_app_writer.py",
+        "test_publish_recording.py",
+    ],
 )
