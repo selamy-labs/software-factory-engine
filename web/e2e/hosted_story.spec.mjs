@@ -386,20 +386,70 @@ test("hosted 13 read evidence links safely", async ({ page }, testInfo) => {
   await attachAcceptedReceipt(testInfo, responses, receiptPath);
 });
 
-test("hosted 14 open gap single source fails preserves healthy source", async ({ page }, testInfo) => {
+test("hosted 14 single source fails preserves healthy source", async ({ page }, testInfo) => {
   const dir = await makeTempDir("hosted-14-");
-  const receiptPath = path.join(dir, "receipts.jsonl");
+  const stateDir = path.join(dir, "state");
+  const healthyReceiptPath = path.join(dir, "receipts-healthy.jsonl");
+  const failureReceiptPath = path.join(dir, "receipts-failure.jsonl");
   const responses = trackConnectResponses(page);
-  stack = await startBoard("film-single-source-failure", "", { receiptLog: receiptPath });
 
+  // Positive control: both sources refresh cleanly and render without STALE markers.
+  stack = await startBoard("film-multi-repo-healthy", "", { stateDir, receiptLog: healthyReceiptPath });
+  const host = new URL(stack.origin).host;
   await signIn(page);
   await expect(page.getByText("fictional/project: observed")).toBeVisible();
-  await expect(page.getByText("fictional/second: stale — refresh unavailable or incomplete")).toBeVisible();
+  await expect(page.getByText("fictional/second: observed")).toBeVisible();
+  await expect(page.locator(".sources strong", { hasText: "Workers" })).toHaveCount(0);
   await expect(page.getByText("Healthy repo observed issue #101", { exact: true })).toBeVisible();
-  await expect(page.locator(".work-card", { hasText: "fictional/second #201" })).toContainText("STALE — ");
-  await hold(1800);
+  await expect(page.getByText("fictional/second #201: Healthy secondary issue", { exact: true })).toBeVisible();
+  await expect(page.locator(".work-card", { hasText: "fictional/second #201: Healthy secondary issue" })).not.toContainText("STALE — ");
+  await hold(1400);
+  const healthyResponses = responses.splice(0, responses.length);
 
-  await attachAcceptedReceipt(testInfo, responses, receiptPath, { openGapOwner: "specs/002-single-worker-batch-pilot/spec.md" });
+  // Failure injection only in supporting fake for fictional/second; healthy source refreshes live.
+  await stack.close();
+  stack = undefined;
+  stack = await startBoard("film-single-source-failure", host, { stateDir, receiptLog: failureReceiptPath });
+  await page.reload();
+  await expect(page.getByLabel("Operator access token")).toBeVisible();
+  await signIn(page, stack.token);
+  await expect(page.getByText("fictional/project: observed")).toBeVisible();
+  await expect(page.getByText("fictional/second: stale — refresh unavailable or incomplete")).toBeVisible();
+  await expect(page.locator(".sources strong", { hasText: "Workers" })).toHaveCount(0);
+  await expect(page.getByText("Healthy repo observed issue #101 (recovered refresh pass 1)", { exact: true })).toBeVisible();
+  await expect(page.getByText("PR #204: Healthy source green review (recovered refresh pass 1)", { exact: true })).toBeVisible();
+  await expect(page.locator(".work-card", { hasText: "Healthy repo observed issue #101 (recovered refresh pass 1)" })).not.toContainText("STALE — ");
+  await expect(page.locator(".work-card", { hasText: "PR #204: Healthy source green review (recovered refresh pass 1)" })).not.toContainText("STALE — ");
+  await expect(page.locator(".work-card", { hasText: "fictional/second #201: Healthy secondary issue" })).toContainText("STALE — ");
+  await expect(page.locator(".work-card", { hasText: "fictional/second PR #301: Healthy secondary review" })).toContainText("STALE — ");
+  await hold(1600);
+  const failureResponses = responses.splice(0, responses.length);
+
+  const healthyReceipts = await readReceipts(healthyReceiptPath);
+  const failureReceipts = await readReceipts(failureReceiptPath);
+  for (const [resps, recs] of [
+    [healthyResponses, healthyReceipts],
+    [failureResponses, failureReceipts],
+  ]) {
+    const ok = resps.filter((r) => r.status === 200);
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    for (const r of ok) {
+      expect(r.requestId).not.toBe("");
+      expect(recs.find((w) => w.request_id === r.requestId && w.outcome === "accepted")).toBeTruthy();
+    }
+  }
+  expect(healthyReceipts.some((r) => (r.fake_calls || []).some((c) => c.repository === "fictional/second" && c.outcome === "ok"))).toBe(true);
+  expect(failureReceipts.some((r) => (r.fake_calls || []).some((c) => c.repository === "fictional/project" && c.outcome === "ok"))).toBe(true);
+  expect(failureReceipts.some((r) => (r.fake_calls || []).some((c) => c.repository === "fictional/second" && c.outcome === "failed"))).toBe(true);
+
+  await testInfo.attach("wire-receipt", {
+    body: JSON.stringify({
+      kind: "single_source_failure_correlated",
+      healthyControl: { httpResponses: healthyResponses, ownerReceipts: healthyReceipts },
+      singleSourceFailure: { httpResponses: failureResponses, ownerReceipts: failureReceipts },
+    }, null, 2),
+    contentType: "application/json",
+  });
 });
 
 test("hosted 15 open gap missing and malformed pause control fail closed", async ({ page }, testInfo) => {

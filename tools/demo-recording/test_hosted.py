@@ -86,6 +86,46 @@ class HostedVerificationTests(unittest.TestCase):
                     {"seq": 3, "request_id": "bff-3", "outcome": "accepted", "grpc_code": "OK", "mode": "PAUSED"},
                 ],
             }
+        if kind == "single_source_failure_correlated":
+            return {
+                "kind": kind,
+                "healthyControl": {
+                    "httpResponses": [{"status": 200, "requestId": "bff-1"}],
+                    "ownerReceipts": [{
+                        "seq": 1,
+                        "request_id": "bff-1",
+                        "outcome": "accepted",
+                        "grpc_code": "OK",
+                        "mode": "PAUSED",
+                        "sources": [
+                            {"repository": "fictional/project", "status": "fictional/project: observed 2026-11-30T00:00:00Z"},
+                            {"repository": "fictional/second", "status": "fictional/second: observed 2026-11-30T00:00:00Z"},
+                        ],
+                        "fake_calls": [
+                            {"repository": "fictional/project", "route": "repos/fictional/project/issues?state=open", "outcome": "ok"},
+                            {"repository": "fictional/second", "route": "repos/fictional/second/issues?state=open", "outcome": "ok"},
+                        ],
+                    }],
+                },
+                "singleSourceFailure": {
+                    "httpResponses": [{"status": 200, "requestId": "bff-1"}],
+                    "ownerReceipts": [{
+                        "seq": 1,
+                        "request_id": "bff-1",
+                        "outcome": "accepted",
+                        "grpc_code": "OK",
+                        "mode": "PAUSED",
+                        "sources": [
+                            {"repository": "fictional/project", "status": "fictional/project: observed 2026-11-30T00:00:01Z"},
+                            {"repository": "fictional/second", "status": "fictional/second: stale — refresh unavailable or incomplete"},
+                        ],
+                        "fake_calls": [
+                            {"repository": "fictional/project", "route": "repos/fictional/project/issues?state=open", "outcome": "ok"},
+                            {"repository": "fictional/second", "route": "repos/fictional/second/issues?state=open", "outcome": "failed", "error": "synthetic source unavailable"},
+                        ],
+                    }],
+                },
+            }
         return {
             "kind": "accepted_correlated",
             "httpResponses": [{"status": 200, "requestId": "bff-1"}],
@@ -134,6 +174,26 @@ class HostedVerificationTests(unittest.TestCase):
         comment = (dest / "hosted-evidence-comment.md").read_text(encoding="utf-8")
         self.assertIn("Hosted Operating Board Proof", comment)
         self.assertIn("hosted-11-connection-recovery.mp4", comment)
+        self.assertIn("hosted-14-single-source-failure.mp4", comment)
+        rec14 = next(r for r in manifest["recordings"] if r["scenario"] == "hosted-14-single-source-failure")
+        self.assertEqual(rec14["status"], "implemented")
+        self.assertIn("fictional/second fake failed", rec14["wire_receipt_summary"])
+
+    def test_single_source_failure_rejects_shortcut_or_missing_fake_proof(self):
+        base = self._receipt_for("single_source_failure_correlated")
+        bad_shortcut = dict(base, openGapOwner="specs/002-single-worker-batch-pilot/spec.md")
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", bad_shortcut, "single_source_failure_correlated")
+
+        no_fake_fail = json.loads(json.dumps(base))
+        no_fake_fail["singleSourceFailure"]["ownerReceipts"][0]["fake_calls"][1]["outcome"] = "ok"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", no_fake_fail, "single_source_failure_correlated")
+
+        bad_healthy = json.loads(json.dumps(base))
+        bad_healthy["healthyControl"]["ownerReceipts"][0]["fake_calls"][1]["outcome"] = "failed"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", bad_healthy, "single_source_failure_correlated")
 
     def test_fails_closed_on_missing_scenario_or_leaked_denied_owner_call(self):
         missing = self._build_archive(skip_id="hosted-15-control-missing-malformed")
