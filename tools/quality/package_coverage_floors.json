@@ -8,6 +8,7 @@
   "cmd/factoryd": 90.0,
   "cmd/launcher": 90.0,
   "cmd/publisher": 90.0,
+  "cmd/recording-publisher": 90.0,
   "core": 90.0,
   "core/e2etestdaemon": 90.0,
   "internal/batch": 90.0,
