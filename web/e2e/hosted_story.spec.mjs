@@ -452,29 +452,66 @@ test("hosted 14 single source fails preserves healthy source", async ({ page }, 
   });
 });
 
-test("hosted 15 open gap missing and malformed pause control fail closed", async ({ page }, testInfo) => {
+async function runControlPhase(page, responses, dir, scene, expectedControl, expectedMode, host = "") {
+  const receiptFile = `${expectedControl}-receipts.jsonl`;
+  const receiptPath = path.join(dir, receiptFile);
+  const start = responses.length;
+  stack = await startBoard(scene, host, { receiptLog: receiptPath });
+  const boundHost = host || new URL(stack.origin).host;
+  await signIn(page, stack.token);
+  await expect(page.getByTestId("operating-mode")).toHaveText(expectedMode);
+  await expect(page.getByText("Observation only", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Up next" })).toBeVisible();
+  await expect(page.locator("button")).toHaveCount(1);
+  await hold(1100);
+
+  const httpResponses = responses.slice(start);
+  const ownerReceipts = await readReceipts(receiptPath);
+  const okHttp = httpResponses.filter((r) => r.status === 200);
+  expect(okHttp.length).toBeGreaterThanOrEqual(1);
+  expect(ownerReceipts.length).toBeGreaterThanOrEqual(1);
+  for (const r of okHttp) {
+    expect(r.requestId).not.toBe("");
+    const match = ownerReceipts.find(
+      (w) =>
+        w.request_id === r.requestId &&
+        w.outcome === "accepted" &&
+        w.scene === scene &&
+        w.control === expectedControl &&
+        w.mode === expectedMode,
+    );
+    expect(match).toBeTruthy();
+  }
+  return { boundHost, payload: { scene, control: expectedControl, receiptFile, httpResponses, ownerReceipts } };
+}
+
+test("hosted 15 missing and malformed pause control fail closed", async ({ page }, testInfo) => {
   const dir = await makeTempDir("hosted-15-");
-  const receiptPath = path.join(dir, "receipts.jsonl");
   const responses = trackConnectResponses(page);
 
-  stack = await startBoard("film-control-missing", "", { receiptLog: receiptPath });
-  const host = new URL(stack.origin).host;
-  await signIn(page);
-  await expect(page.getByTestId("operating-mode")).toHaveText("PAUSED — control unavailable");
-  await expect(page.getByText("Observation only", { exact: true })).toBeVisible();
-  await expect(page.locator("button")).toHaveCount(1);
-  await hold(1400);
-
+  const missing = await runControlPhase(page, responses, dir, "film-control-missing", "missing", "PAUSED — control unavailable");
   await stack.close();
   stack = undefined;
-  stack = await startBoard("film-control-malformed", host, { receiptLog: receiptPath });
-  await signIn(page, stack.token);
-  await expect(page.getByTestId("operating-mode")).toHaveText("PAUSED — control unavailable");
-  await expect(page.getByText("Observation only", { exact: true })).toBeVisible();
-  await expect(page.locator("button")).toHaveCount(1);
-  await hold(1600);
 
-  const receipts = await attachAcceptedReceipt(testInfo, responses, receiptPath, { openGapOwner: "specs/002-single-worker-batch-pilot/spec.md" });
-  expect(receipts.length).toBeGreaterThanOrEqual(2);
-  expect(receipts.every((r) => r.mode === "PAUSED — control unavailable")).toBe(true);
+  const malformed = await runControlPhase(page, responses, dir, "film-control-malformed", "malformed", "PAUSED — control unavailable", missing.boundHost);
+  await stack.close();
+  stack = undefined;
+
+  const positiveReleased = await runControlPhase(page, responses, dir, "film-released", "released", "RELEASED — board remains read-only", missing.boundHost);
+
+  await testInfo.attach("wire-receipt", {
+    body: JSON.stringify(
+      {
+        kind: "control_fail_closed_phases",
+        phases: {
+          missing: missing.payload,
+          malformed: malformed.payload,
+          positive_released: positiveReleased.payload,
+        },
+      },
+      null,
+      2,
+    ),
+    contentType: "application/json",
+  });
 });

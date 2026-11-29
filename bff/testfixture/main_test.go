@@ -6,11 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/selamy-labs/software-factory-engine/bff"
+	"github.com/selamy-labs/software-factory-engine/core"
+	"github.com/selamy-labs/software-factory-engine/internal/store"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -456,5 +462,108 @@ func TestSyntheticBoardAPIRoutesAndErrors(t *testing.T) {
 	calls := api.snapshotCalls()
 	if len(calls) != 3 || calls[0].Outcome != "error" || calls[1].Outcome != "error" || calls[2].Outcome != "error" {
 		t.Fatalf("unexpected error calls: %+v", calls)
+	}
+}
+
+func TestControlMissingAndMalformedFailClosedOverConnectBFFWithPositiveControls(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		scene       string
+		wantControl string
+		wantMode    string
+		wantAbsent  bool
+		wantCorrupt bool
+	}{
+		{"film-control-missing", "missing", "PAUSED — control unavailable", true, false},
+		{"film-control-malformed", "malformed", "PAUSED — control unavailable", false, true},
+		{"film-populated", "paused", "PAUSED", false, false},
+		{"film-released", "released", "RELEASED — board remains read-only", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.scene, func(t *testing.T) {
+			receiptFile := filepath.Join(t.TempDir(), tc.scene+"-receipts.jsonl")
+			opts := fixtureOptions{scene: tc.scene, receiptLog: receiptFile}
+			service, token, cleanup, state, _, err := openFixtureSession(ctx, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+
+			rawControl, _, stateErr := state.Get(ctx, core.OperatingControlName)
+			if tc.wantAbsent && !errors.Is(stateErr, store.ErrNotFound) {
+				t.Fatalf("expected missing control ErrNotFound, got data=%v err=%v", rawControl, stateErr)
+			}
+			if tc.wantCorrupt && (stateErr != nil || !bytes.Equal(rawControl, []byte{0xff})) {
+				t.Fatalf("expected malformed control bytes, got data=%v err=%v", rawControl, stateErr)
+			}
+			if !tc.wantAbsent && !tc.wantCorrupt && stateErr != nil {
+				t.Fatalf("expected valid positive control, got err=%v", stateErr)
+			}
+
+			conn, stopGRPC, err := startGRPCBackendWithOptions(service, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stopGRPC()
+
+			assets := fstest.MapFS{"index.html": {Data: []byte("ok")}}
+			srv := httptest.NewUnstartedServer(nil)
+			srv.Config.Handler = bff.HandlerWithClient(factoryv1.NewBoardServiceClient(conn), service.AuthorizeOperator, assets, srv.Listener.Addr().String())
+			srv.Start()
+			defer srv.Close()
+
+			unauthReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+			unauthReq.Header.Set("Content-Type", "application/json")
+			unauthResp, err := srv.Client().Do(unauthReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = unauthResp.Body.Close()
+			if unauthResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unauth status=%d want 401", unauthResp.StatusCode)
+			}
+			if _, statErr := os.Stat(receiptFile); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("unauth request emitted owner receipt: %v", statErr)
+			}
+
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status=%d want 200", resp.StatusCode)
+			}
+			var body struct {
+				View struct {
+					Mode    string            `json:"mode"`
+					Columns []json.RawMessage `json:"columns"`
+				} `json:"view"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.View.Mode != tc.wantMode || len(body.View.Columns) != 4 {
+				t.Fatalf("view=%+v want mode=%q and 4 columns", body.View, tc.wantMode)
+			}
+			reqID := resp.Header.Get("X-Request-Id")
+			if reqID == "" {
+				t.Fatal("missing X-Request-Id response header")
+			}
+			rawReceipts, err := os.ReadFile(receiptFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rec wireReceipt
+			if err := json.Unmarshal(bytes.TrimSpace(rawReceipts), &rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec.RequestID != reqID || rec.Scene != tc.scene || rec.Control != tc.wantControl || rec.Mode != tc.wantMode || rec.Outcome != "accepted" || rec.GRPCCode != "OK" {
+				t.Fatalf("unexpected wire receipt %+v for reqID=%q", rec, reqID)
+			}
+		})
 	}
 }

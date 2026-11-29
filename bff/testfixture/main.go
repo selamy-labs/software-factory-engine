@@ -53,6 +53,8 @@ type wireReceipt struct {
 	Time      string              `json:"time"`
 	Method    string              `json:"method"`
 	RequestID string              `json:"request_id"`
+	Scene     string              `json:"scene,omitempty"`
+	Control   string              `json:"control,omitempty"`
 	Outcome   string              `json:"outcome"`
 	GRPCCode  string              `json:"grpc_code"`
 	Mode      string              `json:"mode,omitempty"`
@@ -75,6 +77,8 @@ type boardGRPCServer struct {
 	factoryv1.UnimplementedBoardServiceServer
 	service    *core.Service
 	api        *syntheticBoardAPI
+	scene      string
+	control    string
 	receiptLog string
 	outageCall int64
 	onRecover  func()
@@ -139,6 +143,7 @@ func (s *boardGRPCServer) writeReceipt(seq int64, reqID, outcome string, code co
 	rec := wireReceipt{
 		Seq: seq, Time: time.Now().UTC().Format(time.RFC3339Nano),
 		Method: "/selamy.factory.v1.BoardService/InspectBoard", RequestID: reqID,
+		Scene: s.scene, Control: s.control,
 		Outcome: outcome, GRPCCode: code.String(),
 	}
 	populateReceiptView(&rec, view)
@@ -195,7 +200,8 @@ func startGRPCBackendWithServer(service *core.Service, backend *boardGRPCServer)
 }
 
 func startGRPCBackendWithOptions(service *core.Service, opts fixtureOptions) (*grpc.ClientConn, func(), error) {
-	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
+	spec, _ := sceneSpecFor(opts.scene)
+	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, scene: opts.scene, control: spec.control, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
 }
 
 func openFixtureStore(stateDir string) (store.Store, string, bool, error) {
@@ -461,9 +467,12 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 		return err
 	}
 	defer cleanup()
+	spec, _ := sceneSpecFor(opts.scene)
 	backend := &boardGRPCServer{
 		service:    service,
 		api:        api,
+		scene:      opts.scene,
+		control:    spec.control,
 		receiptLog: opts.receiptLog,
 		outageCall: opts.outageCall,
 		onRecover: func() {

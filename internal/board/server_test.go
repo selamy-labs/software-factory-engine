@@ -322,3 +322,70 @@ func TestSingleSourceFailurePreservesHealthySourceAcrossRefresh(t *testing.T) {
 		t.Fatalf("failing source card not retained as stale: %+v", cards[1])
 	}
 }
+
+func TestInspectControlMissingAndMalformedFailClosedWithPositiveControls(t *testing.T) {
+	cfg := testConfig(t)
+	now := time.Now().UTC()
+	snapshot := &factoryv1.BoardSnapshot{
+		CollectionTime: timestamppb.New(now),
+		Repositories: []*factoryv1.RepositoryObservation{{
+			Repository:      "fictional/project",
+			ObservationTime: timestamppb.New(now),
+			Items:           []*factoryv1.BoardItem{{Key: "issue/1", Title: "Observed item", IssueNumber: 1, Status: "Ready"}},
+		}},
+	}
+	snapBytes, err := proto.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedBytes, err := proto.Marshal(&factoryv1.OperatingControl{Mode: factoryv1.OperatingControl_MODE_PAUSED, Reason: "hold"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedBytes, err := proto.Marshal(&factoryv1.OperatingControl{Mode: factoryv1.OperatingControl_MODE_RELEASED, Reason: "release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		control   []byte
+		readError bool
+		wantMode  string
+	}{
+		{name: "missing", wantMode: "PAUSED — control unavailable"},
+		{name: "malformed", control: []byte{0xff}, wantMode: "PAUSED — control unavailable"},
+		{name: "truncated", control: []byte{0x08}, wantMode: "PAUSED — control unavailable"},
+		{name: "store_read_error", readError: true, wantMode: "PAUSED — control unavailable"},
+		{name: "positive_paused", control: pausedBytes, wantMode: "PAUSED"},
+		{name: "positive_released", control: releasedBytes, wantMode: "RELEASED — board remains read-only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			state := store.NewMemory()
+			if _, err := state.Put(ctx, snapshotName, snapBytes, 0); err != nil {
+				t.Fatal(err)
+			}
+			b, err := New(ctx, cfg, state, &fakeAPI{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.control != nil {
+				if _, err := state.Put(ctx, "operating/control", tc.control, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.readError {
+				b.state = failedStore{Store: state, read: true}
+			}
+			view := b.Inspect(ctx, now)
+			if view.GetMode() != tc.wantMode {
+				t.Fatalf("mode=%q want=%q", view.GetMode(), tc.wantMode)
+			}
+			if len(view.GetColumns()) != 4 || len(view.GetColumns()[0].GetCards()) != 1 {
+				t.Fatalf("expected read-only board columns preserved, got %+v", view.GetColumns())
+			}
+		})
+	}
+}

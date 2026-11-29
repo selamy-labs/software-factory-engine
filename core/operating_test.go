@@ -137,3 +137,48 @@ func TestPauseStillObservesAnExistingAttempt(t *testing.T) {
 		t.Fatalf("observation lost under pause: %v %v", item, err)
 	}
 }
+
+func TestSubmitJobAndReconcileFailClosedWhenControlMissingOrMalformed(t *testing.T) {
+	cases := []struct {
+		name    string
+		control []byte
+	}{
+		{name: "missing"},
+		{name: "malformed", control: []byte{0xff}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newIntegrationWorld(t)
+			ctx := context.Background()
+			if err := w.service.state.Delete(ctx, OperatingControlName, 0); err != nil {
+				t.Fatal(err)
+			}
+			if tc.control != nil {
+				if _, err := w.service.state.Put(ctx, OperatingControlName, tc.control, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.service.SubmitJob(ctx, w.request); status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("expected FailedPrecondition submit failure, got %v", err)
+			}
+			if err := w.service.reconcile(ctx); err != nil {
+				t.Fatalf("reconcile error=%v", err)
+			}
+			names, err := w.service.state.List(ctx, "items/")
+			if err != nil || len(names) != 0 {
+				t.Fatalf("expected zero admitted items, got names=%v err=%v", names, err)
+			}
+			// Positive control: replacing missing/malformed with MODE_RELEASED admits work.
+			if tc.control != nil {
+				if err := w.service.state.Delete(ctx, OperatingControlName, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedReleasedControl(t, w.service.state)
+			resp, err := w.service.SubmitJob(ctx, w.request)
+			if err != nil || resp.GetDecision().GetOutcome() != factoryv1.IntakeDecision_OUTCOME_ADMITTED {
+				t.Fatalf("positive control submit resp=%v err=%v", resp, err)
+			}
+		})
+	}
+}
