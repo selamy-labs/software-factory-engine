@@ -11,7 +11,11 @@ chmod 0644 "$policy"
 
 docker run --rm --network=none --entrypoint /usr/bin/python3 "$image" -E -s -B /opt/factory/recording/publish_recording.py --help >/dev/null
 
-docker run --rm --network=none --entrypoint /usr/bin/python3 "$image" -E -s -B -c "import os, ssl, sys, tempfile; assert os.getuid() == 65532 and os.getgid() == 65532; assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 100; tempfile.TemporaryDirectory().cleanup(); sys.path.insert(0, '/opt/factory/recording'); import publish_recording, app_run, app_writer, comment_renderer, evidence_schema"
+docker run --rm --network=none \
+  -e PATH=/usr/bin:/bin \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  --entrypoint /usr/bin/python3 "$image" \
+  -E -s -B -c "import os, ssl, sys, tempfile; uid, gid = os.getuid(), os.getgid(); assert uid == 65532 and gid == 65532, f'uid/gid={uid}:{gid}'; cas = ssl.create_default_context().cert_store_stats()['x509_ca']; assert cas > 100, f'x509_ca={cas}'; tempfile.TemporaryDirectory().cleanup(); sys.path.insert(0, '/opt/factory/recording'); import publish_recording, app_run, app_writer, comment_renderer, evidence_schema"
 
 rc=0
 bare_out="$(docker run --rm --network=none "$image" 2>&1)" || rc=$?
