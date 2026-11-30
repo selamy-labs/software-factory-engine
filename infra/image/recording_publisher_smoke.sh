@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Smoke-test the recording publisher OCI image as UID 65532 with no network
+# and no credentials, verifying python3, shared libs, TLS roots, and imports.
+set -euo pipefail
+
+image="${1:-factory-recording-publisher:smoke}"
+
+docker run --rm --network=none --entrypoint /usr/bin/python3 "$image"   -E -s -B /opt/factory/recording/publish_recording.py --help >/dev/null
+
+docker run --rm --network=none --entrypoint /usr/bin/python3 "$image"   -E -s -B -c "import os, ssl, sys, tempfile; assert os.getuid() == 65532 and os.getgid() == 65532; assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 100; tempfile.TemporaryDirectory().cleanup(); sys.path.insert(0, '/opt/factory/recording'); import publish_recording, app_run, app_writer, comment_renderer, evidence_schema"
+
+rc=0
+out="$(docker run --rm --network=none "$image" 2>&1)" || rc=$?
+if [ "$rc" -ne 1 ] || [[ "$out" != *"expected repository, PR number, run ID and attempt"* ]]; then
+  echo "unexpected entrypoint smoke verdict (rc=$rc): $out" >&2
+  exit 1
+fi

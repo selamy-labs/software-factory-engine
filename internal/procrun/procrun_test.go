@@ -1567,3 +1567,13 @@ func TestNewPodmanProgramRejectsOtherExecutable(t *testing.T) {
 		t.Fatal("non-Podman executable was authorized")
 	}
 }
+
+func TestRunReturnsNonZeroExitCodeOnFailure(t *testing.T) {
+	// Act
+	res, err := Run(context.Background(), Options{}, NewTestProgram("/bin/sh"), "-c", "exit 7")
+
+	// Assert
+	if err == nil || res.ExitCode != 7 {
+		t.Fatalf("ExitCode = %d, err = %v; want ExitCode 7 and non-nil error", res.ExitCode, err)
+	}
+}

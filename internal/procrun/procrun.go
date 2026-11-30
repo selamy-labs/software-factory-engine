@@ -870,7 +870,8 @@ func Run(ctx context.Context, opt Options, prog Program, args ...string) (Result
 		res.Stderr = stderrBuf.String()
 	}
 
-	return res, handleExit(waitErr, cmd, &res)
+	exitErr := handleExit(waitErr, cmd, &res)
+	return res, exitErr
 }
 
 func callOnStart(callback func(int) error, pid int) error {

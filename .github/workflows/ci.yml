@@ -97,6 +97,12 @@ jobs:
         # inspects them byte for byte.
         run: bazelisk test //... //infra/image:image_test
 
+      - name: Smoke test recording publisher image
+        run: |
+          bazelisk build //infra/image:recording_publisher_tarball
+          docker load -i "$(bazelisk info bazel-bin)/infra/image/recording_publisher_load/tarball.tar"
+          ./infra/image/recording_publisher_smoke.sh factory-recording-publisher:smoke
+
       - name: Record the synthetic board and operator CLI
         env:
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo

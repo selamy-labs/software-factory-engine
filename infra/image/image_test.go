@@ -7,6 +7,8 @@ package image_test
 
 import (
 	"archive/tar"
+	"bytes"
+	"debug/elf"
 	"encoding/json"
 	"maps"
 	"os"
@@ -153,9 +155,39 @@ func TestPublisherImage(t *testing.T) {
 }
 
 // Check the actual one-shot runtime closure, including TLS for artifact downloads.
+func assertELFNeededPresent(t *testing.T, image *ociimage.Image, binary string) {
+	t.Helper()
+	data, err := image.Read(binary)
+	if err != nil {
+		t.Fatalf("read %s: %v", binary, err)
+	}
+	file, err := elf.NewFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("parse ELF %s: %v", binary, err)
+	}
+	defer file.Close()
+	libs, err := file.ImportedLibraries()
+	if err != nil {
+		t.Fatalf("imported libraries for %s: %v", binary, err)
+	}
+	for _, lib := range libs {
+		if _, _, err := image.Resolve("/usr/lib/x86_64-linux-gnu/" + lib); err == nil {
+			continue
+		}
+		if _, _, err := image.Resolve("/lib/x86_64-linux-gnu/" + lib); err != nil {
+			t.Errorf("%s requires %s, which is missing from the image", binary, lib)
+		}
+	}
+}
+
 func TestRecordingPublisherImage(t *testing.T) {
+	kept := map[string]bool{
+		"/etc/ssl/certs/ca-certificates.crt": true,
+		"/usr/bin/python3.11":                true,
+		"/usr/lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so": true,
+	}
 	image := loadImage(t, workspace+"infra/image/recording_publisher_image", func(name string) bool {
-		return name == "/etc/ssl/certs/ca-certificates.crt"
+		return kept[name]
 	})
 	assertBase(t, image, fromEnv(t, "DEBIAN_BASE"), 3)
 	config := image.Config.Config
@@ -165,6 +197,7 @@ func TestRecordingPublisherImage(t *testing.T) {
 	for _, file := range []string{
 		"/recording-publisher", "/usr/bin/python3", "/usr/lib/python3.11/zipfile.py",
 		"/usr/lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so",
+		"/usr/lib/x86_64-linux-gnu/libexpat.so.1",
 		"/usr/lib/x86_64-linux-gnu/libssl.so.3", "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
 		"/opt/factory/recording/publish_recording.py", "/opt/factory/recording/app_run.py", "/opt/factory/recording/app_writer.py",
 		"/opt/factory/recording/comment_renderer.py", "/opt/factory/recording/evidence_schema.py",
@@ -173,6 +206,8 @@ func TestRecordingPublisherImage(t *testing.T) {
 			t.Errorf("missing recording runtime file %s: %v", file, err)
 		}
 	}
+	assertELFNeededPresent(t, image, "/usr/bin/python3.11")
+	assertELFNeededPresent(t, image, "/usr/lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so")
 	bundle, err := image.Read("/etc/ssl/certs/ca-certificates.crt")
 	if err != nil || strings.Count(string(bundle), "BEGIN CERTIFICATE") < 100 {
 		t.Fatal("image lacks a usable CA certificate bundle")
