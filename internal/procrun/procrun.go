@@ -921,3 +921,7 @@ func scopeForOptions(opt Options) (*callScope, error) {
 // NewGHProgram creates the fixed read-only board GitHub CLI executable.
 // Only cmd/factoryboard is authorized to call this constructor.
 func NewGHProgram() Program { return Program{path: "gh"} }
+
+// NewRecordingPythonProgram selects the fixed interpreter in the one-shot
+// recording publisher image. Only cmd/recording-publisher may construct it.
+func NewRecordingPythonProgram() Program { return Program{path: "/usr/bin/python3"} }

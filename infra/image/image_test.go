@@ -152,6 +152,33 @@ func TestPublisherImage(t *testing.T) {
 	assertNoProblems(t, image, spec)
 }
 
+// Check the actual one-shot runtime closure, including TLS for artifact downloads.
+func TestRecordingPublisherImage(t *testing.T) {
+	image := loadImage(t, workspace+"infra/image/recording_publisher_image", func(name string) bool {
+		return name == "/etc/ssl/certs/ca-certificates.crt"
+	})
+	assertBase(t, image, fromEnv(t, "DEBIAN_BASE"), 3)
+	config := image.Config.Config
+	if !slices.Equal(config.Entrypoint, []string{"/recording-publisher"}) || config.User != "65532:65532" {
+		t.Fatal("unexpected recording publisher entrypoint or user")
+	}
+	for _, file := range []string{
+		"/recording-publisher", "/usr/bin/python3", "/usr/lib/python3.11/zipfile.py",
+		"/usr/lib/python3.11/lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so",
+		"/usr/lib/x86_64-linux-gnu/libssl.so.3", "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+		"/opt/factory/recording/publish_recording.py", "/opt/factory/recording/app_run.py", "/opt/factory/recording/app_writer.py",
+		"/opt/factory/recording/comment_renderer.py", "/opt/factory/recording/evidence_schema.py",
+	} {
+		if _, _, err := image.Resolve(file); err != nil {
+			t.Errorf("missing recording runtime file %s: %v", file, err)
+		}
+	}
+	bundle, err := image.Read("/etc/ssl/certs/ca-certificates.crt")
+	if err != nil || strings.Count(string(bundle), "BEGIN CERTIFICATE") < 100 {
+		t.Fatal("image lacks a usable CA certificate bundle")
+	}
+}
+
 func tool(path string, t *testing.T, source []byte) ociimage.File {
 	t.Helper()
 	return ociimage.File{Path: path, Mode: 0o755, Same: source}

@@ -19,6 +19,7 @@ proto_library(
         "operating.proto",
         "pilot.proto",
         "review.proto",
+        "story_evidence.proto",
     ],
     strip_import_prefix = "/proto",
     visibility = ["//visibility:public"],

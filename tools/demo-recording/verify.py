@@ -214,7 +214,7 @@ def render_comment(manifest, artifact_url="", prior_evidence=""):
         lines.append(
             f"| `{rec['scenario']}` | {rec['visible_outcome']} | `{sha}` | {run_cell} | "
             f"{rec['backend']} | `{rec['bright_ratio_fixed']}` ({rec['frames']} frames) | "
-            f"`{playable}` | `![{rec['scenario']}]({rec['gif_file']})` (`{rec['gif_file']}`) |"
+            f"`{playable}` | ![{rec['scenario']}]({rec['gif_file']}) (`{rec['gif_file']}`) |"
         )
     if prior_evidence.strip():
         lines.extend(["", "#### Earlier Tested Revisions (Preserved)", "", prior_evidence.strip()])
@@ -222,7 +222,7 @@ def render_comment(manifest, artifact_url="", prior_evidence=""):
     if chapters:
         lines.extend(["", "#### Individual Walkthrough Chapters & Previews", "", "| Chapter | Title | Timestamp | Chapter GIF | Features Covered |", "| --- | --- | --- | --- | --- |"])
         for ch in chapters:
-            gif_cell = f"`![{ch['id']}](chapters/{ch['gif_file']})` (`chapters/{ch['gif_file']}`)" if ch.get("gif_file") else "-"
+            gif_cell = f"![{ch['id']}](chapters/{ch['gif_file']}) (`chapters/{ch['gif_file']}`)" if ch.get("gif_file") else "-"
             feats = ", ".join(f"`{f}`" for f in ch.get("features", []))
             lines.append(f"| `{ch['id']}` | {ch['title']} | `{ch['timestamp_range']}` | {gif_cell} | {feats} |")
     return "\n".join(lines) + "\n"

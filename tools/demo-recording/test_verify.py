@@ -22,6 +22,18 @@ def load_module(name: str, path: Path):
 verify_mod = load_module("verify_mod", HERE / "verify.py")
 editorial_mod = load_module("editorial_mod", HERE / "editorial.py")
 
+
+class RenderCommentTests(unittest.TestCase):
+    def test_gifs_are_images_not_inline_code(self):
+        manifest = {
+            "commit": "abc",
+            "recordings": [{"file": "demo.webm", "video_file": "demo.webm", "scenario": "demo", "visible_outcome": "ok", "backend": "fake", "bright_ratio_fixed": "0.5", "frames": 20, "gif_file": "demo.gif"}],
+            "chapters": [{"id": "intro", "title": "Intro", "timestamp_range": "0:00", "gif_file": "intro.gif"}],
+        }
+        comment = verify_mod.render_comment(manifest)
+        self.assertIn("| ![demo](demo.gif) (`demo.gif`) |", comment)
+        self.assertIn("| ![intro](chapters/intro.gif) (`chapters/intro.gif`) |", comment)
+
 FAKE_DECODER_SCRIPT = """#!/usr/bin/env python3
 import pathlib, struct, sys, zlib
 
