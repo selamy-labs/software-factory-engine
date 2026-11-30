@@ -366,6 +366,17 @@ class NativeBindingTest(unittest.TestCase):
                 self.assertFalse(self.dest.exists())
 
 
+    def test_load_run_rejects_mismatched_merge_parents(self):
+        self.fx.commit["parents"][0]["sha"] = "f" * 40
+        with self.assertRaisesRegex(ValueError, "merge parents"):
+            self.load(checkout_mode="merge")
+
+    def test_load_run_returns_head_or_merge_tested_sha(self):
+        self.dest.mkdir()
+        ev_head, _, tested_as_head, _ = self.load(checkout_mode="head")
+        self.assertEqual(tested_as_head, self.fx.head)
+        self.assertEqual(ev_head["tested_sha"], self.fx.head)
+
 class ClientTest(unittest.TestCase):
     def test_redirect_omits_token_and_refuses_external_hosts(self):
         api = app_run.GitHubAPI("test-installation-token")
