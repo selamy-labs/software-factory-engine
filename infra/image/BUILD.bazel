@@ -13,6 +13,7 @@ _MANUAL = ["manual"]
 
 exports_files([
     "keys/debian-archive-keyring.gpg",
+    "recording_publisher_smoke.sh",
     "worker/smoke.sh",
 ])
 
@@ -68,6 +69,7 @@ oci_image(
 # A separate operator-invoked job executes only the recording publisher.
 # Its Debian runtime and certs come from the same locked snapshot as the worker.
 _RECORDING_PYTHON_PACKAGES = [
+    "libexpat1",
     "libpython3.11-minimal",
     "libpython3.11-stdlib",
     "libssl3",
@@ -374,6 +376,20 @@ oci_load(
 filegroup(
     name = "worker_tarball",
     srcs = [":worker_load"],
+    output_group = "tarball",
+    tags = _MANUAL,
+)
+
+oci_load(
+    name = "recording_publisher_load",
+    image = ":recording_publisher_image",
+    repo_tags = ["factory-recording-publisher:smoke"],
+    tags = _MANUAL,
+)
+
+filegroup(
+    name = "recording_publisher_tarball",
+    srcs = [":recording_publisher_load"],
     output_group = "tarball",
     tags = _MANUAL,
 )
