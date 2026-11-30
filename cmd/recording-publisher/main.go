@@ -150,13 +150,22 @@ func runPublisher(ctx context.Context, script string, args []string, token strin
 	childArgs := append([]string{"-E", "-s", "-B", script}, args...)
 	result, err := procrun.Run(ctx, options, procrun.NewRecordingPythonProgram(), childArgs...)
 	if err != nil {
-		return fmt.Errorf("recording subprocess failed (exit %d)", result.ExitCode)
+		return formatSubprocessError(result, err, token)
 	}
 	if bytes.Contains(stdout.Bytes(), []byte(token)) {
 		return errors.New("recording result contained credential material")
 	}
 	_, err = stdout.WriteTo(output)
 	return err
+}
+
+func formatSubprocessError(result procrun.Result, err error, token string) error {
+	var exitErr *procrun.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("recording subprocess failed (exit %d)", result.ExitCode)
+	}
+	msg := strings.ReplaceAll(err.Error(), token, "[redacted]")
+	return fmt.Errorf("recording subprocess failed to start: %s", msg)
 }
 
 func run(args []string, l launcher, stderr io.Writer) int {

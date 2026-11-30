@@ -221,7 +221,39 @@ func detectCgroupBase() string {
 	return ""
 }
 
-var cgroupBase = detectCgroupBase()
+func initCgroupBase() string {
+	base := detectCgroupBase()
+	if base == "" || checkCgroup2Filesystem(base) != nil || !probeCgroupStart(base) {
+		return ""
+	}
+	return base
+}
+
+func probeCgroupStart(base string) bool {
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		return false
+	}
+	dir := filepath.Join(base, fmt.Sprintf(".probe-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return false
+	}
+	defer func() { _ = os.Remove(dir) }()
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	cmd := exec.Command(trueBin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, UseCgroupFD: true, CgroupFD: int(f.Fd())}
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	_ = cmd.Wait()
+	return true
+}
+
+var cgroupBase = initCgroupBase()
 
 func parseProcEntry(entry os.DirEntry) (int, bool) {
 	if !entry.IsDir() {

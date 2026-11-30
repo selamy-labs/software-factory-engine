@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/selamy-labs/software-factory-engine/internal/procrun"
 )
 
 func TestTargetPolicy(t *testing.T) {
@@ -109,5 +112,21 @@ func TestChildCannotDiscloseItsPipeOnFailure(t *testing.T) {
 	}
 	if err := runPublisher(context.Background(), script, nil, strings.Repeat("x", 8193), io.Discard); err == nil {
 		t.Fatal("accepted oversized credential")
+	}
+}
+
+func TestFormatSubprocessErrorDistinguishesStartFailureAndRedactsToken(t *testing.T) {
+	token := "secret-token-value"
+	exitOut := formatSubprocessError(procrun.Result{ExitCode: 7}, &procrun.ExitError{Code: 7, Stderr: token}, token)
+	if exitOut.Error() != "recording subprocess failed (exit 7)" {
+		t.Fatalf("got %q", exitOut.Error())
+	}
+	startOut := formatSubprocessError(procrun.Result{}, fmt.Errorf("exec %s: permission denied", token), token)
+	if strings.Contains(startOut.Error(), token) || !strings.HasPrefix(startOut.Error(), "recording subprocess failed to start:") {
+		t.Fatalf("got %q", startOut.Error())
+	}
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := runPublisher(context.Background(), missing, nil, token, io.Discard); err == nil || err.Error() != "recording subprocess failed (exit 2)" {
+		t.Fatalf("expected exit 2, got %v", err)
 	}
 }

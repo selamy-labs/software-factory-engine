@@ -1577,3 +1577,34 @@ func TestRunReturnsNonZeroExitCodeOnFailure(t *testing.T) {
 		t.Fatalf("ExitCode = %d, err = %v; want ExitCode 7 and non-nil error", res.ExitCode, err)
 	}
 }
+
+func TestInitCgroupBaseRejectsNonCgroupDir(t *testing.T) {
+	origMount := cgroupMount
+	origSelfPath := cgroupSelfPath
+	defer func() {
+		cgroupMount = origMount
+		cgroupSelfPath = origSelfPath
+	}()
+
+	writableDir := t.TempDir()
+	selfFile := filepath.Join(t.TempDir(), "cgroup")
+	if err := os.WriteFile(selfFile, []byte("0::/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cgroupMount = writableDir
+	cgroupSelfPath = selfFile
+
+	if got := detectCgroupBase(); got != writableDir {
+		t.Fatalf("detectCgroupBase() = %q; want %q", got, writableDir)
+	}
+	if got := initCgroupBase(); got != "" {
+		t.Fatalf("initCgroupBase() = %q; want empty for non-cgroup2 dir", got)
+	}
+	if probeCgroupStart(writableDir) {
+		t.Fatal("probeCgroupStart() succeeded on non-cgroup2 dir")
+	}
+	entries, err := os.ReadDir(writableDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected clean writableDir after probe, got entries=%v err=%v", entries, err)
+	}
+}
