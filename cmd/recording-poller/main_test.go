@@ -1033,6 +1033,76 @@ func TestReviewFindingsStaleFailureErrorsAndStarvation(t *testing.T) {
 		}
 	})
 
+	// P1 (Codex): Producer fails on a new head while a required workflow is missing or still in_progress;
+	// an existing App comment is marked stale, whereas a fresh PR without a comment or a passing producer skips.
+	t.Run("producer failure dispatches for stale comment even when required workflow is missing or running", func(t *testing.T) {
+		gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+		gh.repos[repo] = &fakeRepoState{
+			pulls: []pullRequest{
+				// PR 1: prior comment on headSHA1, producer failed on headSHA2, required workflow 5678 missing -> DISPATCH.
+				makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA2, testMergeSHA),
+				// PR 2: prior comment on headSHA1, producer failed on headSHA2, required workflow 5678 in_progress -> DISPATCH.
+				makePR(repo, 10, 10, 1002, 2, "open", testHeadSHA2, testMergeSHA),
+				// PR 3: NO prior comment, producer failed on headSHA2, required workflow 5678 missing -> SKIP.
+				makePR(repo, 10, 10, 1003, 3, "open", testHeadSHA2, testMergeSHA),
+				// PR 4: prior comment on headSHA1, producer SUCCEEDED on headSHA2, required workflow 5678 in_progress -> SKIP (wait for gate).
+				makePR(repo, 10, 10, 1004, 4, "open", testHeadSHA2, testMergeSHA),
+			},
+			runs: map[int64][]workflowRun{
+				1234: {
+					makeRun(repo, 10, 10, 1234, 7201, 1, "pull_request", "completed", "failure", testHeadSHA2, wfPath, now.Add(time.Minute), 1001, 1),
+					makeRun(repo, 10, 10, 1234, 7202, 1, "pull_request", "completed", "failure", testHeadSHA2, wfPath, now.Add(time.Minute), 1002, 2),
+					makeRun(repo, 10, 10, 1234, 7203, 1, "pull_request", "completed", "failure", testHeadSHA2, wfPath, now.Add(time.Minute), 1003, 3),
+					makeRun(repo, 10, 10, 1234, 7204, 1, "pull_request", "completed", "success", testHeadSHA2, wfPath, now.Add(time.Minute), 1004, 4),
+				},
+				5678: {
+					makeRun(repo, 10, 10, 5678, 8202, 1, "pull_request", "in_progress", "", testHeadSHA2, wfPath, now.Add(time.Minute), 1002, 2),
+					makeRun(repo, 10, 10, 5678, 8204, 1, "pull_request", "in_progress", "", testHeadSHA2, wfPath, now.Add(time.Minute), 1004, 4),
+				},
+			},
+			blobs: map[string]string{
+				"main:" + wfPath:            testBlobSHA1,
+				testMergeSHA + ":" + wfPath: testBlobSHA1,
+			},
+			comments: map[int64][]issueComment{
+				1: {makeEvidenceComment(9001, 42, testHeadSHA1, 7001, 1, now, map[string][2]int64{"5678": {8001, 1}})},
+				2: {makeEvidenceComment(9001, 42, testHeadSHA1, 7002, 1, now, map[string][2]int64{"5678": {8002, 1}})},
+				4: {makeEvidenceComment(9001, 42, testHeadSHA1, 7004, 1, now, map[string][2]int64{"5678": {8004, 1}})},
+			},
+		}
+
+		policyFile := filepath.Join(t.TempDir(), "targets.json")
+		if err := os.WriteFile(policyFile, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":1234,"required_workflow_ids":[5678],"artifact":"a","checkout":"head"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var dispatches [][]string
+		p := poller{
+			policyPath:  policyFile,
+			apiBase:     gh.srv.URL,
+			httpClient:  gh.srv.Client(),
+			appID:       42,
+			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+			maxDispatch: 10,
+			now:         func() time.Time { return time.Unix(0, 0) },
+			mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+			runJob: func(_ context.Context, _ string, args []string) (string, error) {
+				dispatches = append(dispatches, args)
+				return "op-stale-gate", nil
+			},
+		}
+		summary, err := p.poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := [][]string{
+			{repo, "1", "7201", "1"},
+			{repo, "2", "7202", "1"},
+		}
+		if summary.Dispatched != 2 || !reflect.DeepEqual(dispatches, want) {
+			t.Fatalf("expected stale failure dispatches %v, got summary=%+v dispatches=%v", want, summary, dispatches)
+		}
+	})
+
 	// P2: Active reservation ref skips without consuming budget, expired reservation retries,
 	// and rotation across passes prevents an early failing PR from starving later PRs.
 	t.Run("active reservation fence and cross-pass rotation prevent budget starvation", func(t *testing.T) {
@@ -1102,23 +1172,23 @@ func TestReviewFindingsStaleFailureErrorsAndStarvation(t *testing.T) {
 		}
 
 		// Without active reservation (e.g. PR 1's publisher keeps failing before reserving) and maxDispatch=1:
-		// Pass 1 (t=0) dispatches PR 1; Pass 2 (t=+1m) rotates PR 2 ahead of PR 1 so PR 2 is not starved.
+		// Even when polling interval (2 minutes = 120s) aligns with len(eligible)=2, seeded permutation
+		// visits both PR 1 and PR 2 across consecutive interval-aligned passes without starvation.
 		delete(gh.repos[repo].refs, "heads/demo-evidence/pr-1")
-		dispatches = nil
-		tickTime = time.Unix(0, 0)
-		if _, err := p.poll(context.Background()); err != nil {
-			t.Fatal(err)
+		seenPRs := map[string]bool{}
+		for step := int64(1); step <= 12; step++ {
+			dispatches = nil
+			tickTime = time.Unix(step*120, 0)
+			if _, err := p.poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(dispatches) != 1 {
+				t.Fatalf("step %d: expected 1 dispatch, got %v", step, dispatches)
+			}
+			seenPRs[dispatches[0][1]] = true
 		}
-		tickTime = time.Unix(60, 0)
-		if _, err := p.poll(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		wantRotation := [][]string{
-			{repo, "1", "7001", "1"},
-			{repo, "2", "7002", "1"},
-		}
-		if !reflect.DeepEqual(dispatches, wantRotation) {
-			t.Fatalf("expected rotated dispatches %v, got %v", wantRotation, dispatches)
+		if !seenPRs["1"] || !seenPRs["2"] {
+			t.Fatalf("expected both PR 1 and PR 2 visited across 2-minute aligned passes, got %v", seenPRs)
 		}
 
 		// Expired posting reservation (>75m) is eligible for takeover dispatch.

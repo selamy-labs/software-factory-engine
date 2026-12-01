@@ -19,7 +19,6 @@ import (
 const (
 	evidenceMarker   = "<!-- story-evidence:v1 -->"
 	reservationFence = 75 * time.Minute
-	rotationWindow   = 60
 )
 
 var (
@@ -63,17 +62,37 @@ func (p poller) currentTime() time.Time {
 	return time.Now().UTC()
 }
 
-func rotateSlice[T any](items []T, tick int64) []T {
-	if len(items) <= 1 || tick <= 0 {
+func mix64(z uint64) uint64 {
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+func seedForKey(base uint64, key string) uint64 {
+	if base == 0 {
+		return 0
+	}
+	h := base
+	for i := 0; i < len(key); i++ {
+		h = mix64(h ^ uint64(key[i]))
+	}
+	if h == 0 {
+		return 1
+	}
+	return h
+}
+
+func permuteSlice[T any](items []T, seed uint64) []T {
+	if len(items) <= 1 || seed == 0 {
 		return items
 	}
-	offset := int(tick % int64(len(items)))
-	if offset == 0 {
-		return items
+	out := slices.Clone(items)
+	state := mix64(seed)
+	for i := len(out) - 1; i > 0; i-- {
+		state = mix64(state)
+		j := int(state % uint64(i+1))
+		out[i], out[j] = out[j], out[i]
 	}
-	out := make([]T, 0, len(items))
-	out = append(out, items[offset:]...)
-	out = append(out, items[:offset]...)
 	return out
 }
 
@@ -87,13 +106,13 @@ func (p poller) poll(ctx context.Context) (pollSummary, error) {
 		return pollSummary{}, err
 	}
 	summary := pollSummary{Targets: len(targets)}
-	tick := p.currentTime().Unix() / rotationWindow
+	seed := uint64(p.currentTime().Unix())
 	var errs []error
-	for _, item := range rotateSlice(targets, tick) {
+	for _, item := range permuteSlice(targets, seed) {
 		if summary.Dispatched >= p.maxDispatch {
 			break
 		}
-		n, err := p.pollTarget(ctx, item.repo, item.target, p.maxDispatch-summary.Dispatched, tick)
+		n, err := p.pollTarget(ctx, item.repo, item.target, p.maxDispatch-summary.Dispatched, seed)
 		summary.Dispatched += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", item.repo, err))
@@ -102,7 +121,7 @@ func (p poller) poll(ctx context.Context) (pollSummary, error) {
 	return summary, errors.Join(errs...)
 }
 
-func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budget int, tick int64) (int, error) {
+func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budget int, seed uint64) (int, error) {
 	owner, repo, _ := strings.Cut(repoFull, "/")
 	token, err := p.mint(ctx, owner, repo)
 	if err != nil {
@@ -117,7 +136,7 @@ func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budge
 	if err != nil {
 		return 0, err
 	}
-	eligible := rotateSlice(filterAndSortPRs(prs, repoFull), tick)
+	eligible := permuteSlice(filterAndSortPRs(prs, repoFull), seedForKey(seed, repoFull))
 	dispatched := 0
 	var errs []error
 	for _, pr := range eligible {
@@ -201,9 +220,12 @@ func evaluatePRCandidate(ctx context.Context, gh *ghClient, owner, repo, repoFul
 	if err != nil || !pinOK {
 		return workflowRun{}, candidateObservation{}, false, false, err
 	}
-	gates, gatesOK, ok, err := verifyRequiredWorkflows(ctx, gh, owner, repo, repoFull, t.RequiredWorkflows, pr, linked.Base.SHA)
-	if err != nil || !ok {
+	gates, gatesOK, gatesReady, err := verifyRequiredWorkflows(ctx, gh, owner, repo, repoFull, t.RequiredWorkflows, pr, linked.Base.SHA)
+	if err != nil {
 		return workflowRun{}, candidateObservation{}, false, false, err
+	}
+	if run.Conclusion == "success" && !gatesReady {
+		return workflowRun{}, candidateObservation{}, false, false, nil
 	}
 	startedAt := run.RunStartedAt
 	if startedAt.IsZero() {
