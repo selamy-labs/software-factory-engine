@@ -28,3 +28,5 @@ Invoke the image with four positional arguments, for example `example-org/exampl
 A retry reads the reservation and the actual App comment. An ambiguous write can still be in flight, so the publisher waits 75 minutes from the reservation commit before taking it over. This exceeds the one-hour installation token lifetime and the ten-minute process deadline. A retry then rechecks the ref and restores the confirmed receipt. When a comment was deleted, it verifies the deletion and records the replacement comment ID. Ordinary reruns preserve the original ID.
 
 An unexpected writer or a changed body digest requires operator reconciliation. Quiesce the recording job, compare the last immutable receipt and the native App comment, and preserve the Git ref and its history during repair. A merge-based workflow also needs a new CI run if the base changes before publication and GitHub can no longer establish the original test merge.
+
+Stacked pull requests targeting an open non-default branch must retarget the merged base before publication so GitHub re-synthesizes test-merge parents matching pull_requests[0].base.sha.
