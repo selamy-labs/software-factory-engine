@@ -150,6 +150,7 @@ func deployed(s settings, log *slog.Logger) poller {
 		maxDispatch: s.MaxDispatch,
 		mint:        gh.RecordingPollerToken,
 		runJob:      cr.RunJob,
+		now:         time.Now,
 		log:         log,
 	}
 }

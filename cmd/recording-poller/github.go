@@ -19,6 +19,8 @@ const (
 	maxErrorBodySize  = 512
 )
 
+var errNotFound = errors.New("github resource not found")
+
 var nextLinkPattern = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
 type ghClient struct {
@@ -60,6 +62,9 @@ func (c *ghClient) fetchURL(ctx context.Context, targetURL string) ([]byte, stri
 		snippet := strings.TrimSpace(string(data))
 		if len(snippet) > maxErrorBodySize {
 			snippet = snippet[:maxErrorBodySize]
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, "", fmt.Errorf("%w: github HTTP 404: %s", errNotFound, snippet)
 		}
 		return nil, "", fmt.Errorf("github HTTP %d: %s", resp.StatusCode, snippet)
 	}
@@ -292,4 +297,37 @@ func (c *ghClient) issueComments(ctx context.Context, owner, repo string, prNumb
 		return nil
 	})
 	return out, err
+}
+
+type gitCommitInfo struct {
+	Message   string `json:"message"`
+	Committer struct {
+		Date time.Time `json:"date"`
+	} `json:"committer"`
+}
+
+func (c *ghClient) recordingRefCommit(ctx context.Context, owner, repo string, prNumber int64) (gitCommitInfo, bool, error) {
+	refPath := fmt.Sprintf("/repos/%s/%s/git/ref/heads/demo-evidence/pr-%d",
+		url.PathEscape(owner), url.PathEscape(repo), prNumber)
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := c.getJSON(ctx, refPath, &ref); err != nil {
+		if errors.Is(err, errNotFound) {
+			return gitCommitInfo{}, false, nil
+		}
+		return gitCommitInfo{}, false, err
+	}
+	if !shaPattern.MatchString(ref.Object.SHA) {
+		return gitCommitInfo{}, false, errors.New("invalid recording ref commit SHA")
+	}
+	commitPath := fmt.Sprintf("/repos/%s/%s/git/commits/%s",
+		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref.Object.SHA))
+	var commit gitCommitInfo
+	if err := c.getJSON(ctx, commitPath, &commit); err != nil {
+		return gitCommitInfo{}, false, err
+	}
+	return commit, true, nil
 }

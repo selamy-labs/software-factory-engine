@@ -16,11 +16,26 @@ import (
 	"time"
 )
 
-const evidenceMarker = "<!-- story-evidence:v1 -->"
+const (
+	evidenceMarker   = "<!-- story-evidence:v1 -->"
+	reservationFence = 75 * time.Minute
+	rotationWindow   = 60
+)
 
 var (
 	evidenceMetaPattern = regexp.MustCompile(`<!-- story-evidence-meta:(.*?) -->`)
 	workflowPathPattern = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$`)
+	terminalConclusions = map[string]bool{
+		"success":         true,
+		"failure":         true,
+		"cancelled":       true,
+		"timed_out":       true,
+		"action_required": true,
+		"neutral":         true,
+		"skipped":         true,
+		"stale":           true,
+		"startup_failure": true,
+	}
 )
 
 type poller struct {
@@ -32,12 +47,34 @@ type poller struct {
 	maxDispatch int
 	mint        func(context.Context, string, string) (string, error)
 	runJob      func(context.Context, string, []string) (string, error)
+	now         func() time.Time
 	log         *slog.Logger
 }
 
 type pollSummary struct {
 	Targets    int `json:"targets"`
 	Dispatched int `json:"dispatched"`
+}
+
+func (p poller) currentTime() time.Time {
+	if p.now != nil {
+		return p.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func rotateSlice[T any](items []T, tick int64) []T {
+	if len(items) <= 1 || tick <= 0 {
+		return items
+	}
+	offset := int(tick % int64(len(items)))
+	if offset == 0 {
+		return items
+	}
+	out := make([]T, 0, len(items))
+	out = append(out, items[offset:]...)
+	out = append(out, items[:offset]...)
+	return out
 }
 
 func (p poller) poll(ctx context.Context) (pollSummary, error) {
@@ -50,12 +87,13 @@ func (p poller) poll(ctx context.Context) (pollSummary, error) {
 		return pollSummary{}, err
 	}
 	summary := pollSummary{Targets: len(targets)}
+	tick := p.currentTime().Unix() / rotationWindow
 	var errs []error
-	for _, item := range targets {
+	for _, item := range rotateSlice(targets, tick) {
 		if summary.Dispatched >= p.maxDispatch {
 			break
 		}
-		n, err := p.pollTarget(ctx, item.repo, item.target, p.maxDispatch-summary.Dispatched)
+		n, err := p.pollTarget(ctx, item.repo, item.target, p.maxDispatch-summary.Dispatched, tick)
 		summary.Dispatched += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", item.repo, err))
@@ -64,7 +102,7 @@ func (p poller) poll(ctx context.Context) (pollSummary, error) {
 	return summary, errors.Join(errs...)
 }
 
-func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budget int) (int, error) {
+func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budget int, tick int64) (int, error) {
 	owner, repo, _ := strings.Cut(repoFull, "/")
 	token, err := p.mint(ctx, owner, repo)
 	if err != nil {
@@ -79,22 +117,24 @@ func (p poller) pollTarget(ctx context.Context, repoFull string, t target, budge
 	if err != nil {
 		return 0, err
 	}
-	eligible := filterAndSortPRs(prs, repoFull)
+	eligible := rotateSlice(filterAndSortPRs(prs, repoFull), tick)
 	dispatched := 0
+	var errs []error
 	for _, pr := range eligible {
 		if dispatched >= budget {
 			break
 		}
 		ok, err := p.maybeDispatchPR(ctx, gh, owner, repo, repoFull, t, pr, botID)
 		if err != nil {
-			p.logWarn("skipping PR due to evaluation error", "repo", repoFull, "pr", pr.Number, "error", err.Error())
+			p.logWarn("PR evaluation or dispatch failed", "repo", repoFull, "pr", pr.Number, "error", err.Error())
+			errs = append(errs, fmt.Errorf("pr #%d: %w", pr.Number, err))
 			continue
 		}
 		if ok {
 			dispatched++
 		}
 	}
-	return dispatched, nil
+	return dispatched, errors.Join(errs...)
 }
 
 func (p poller) logWarn(msg string, args ...any) {
@@ -133,20 +173,37 @@ func isEligiblePR(pr pullRequest, repoFull string) bool {
 }
 
 func (p poller) maybeDispatchPR(ctx context.Context, gh *ghClient, owner, repo, repoFull string, t target, pr pullRequest, botID int64) (bool, error) {
-	run, linked, ok, err := latestSuccessRun(ctx, gh, owner, repo, repoFull, t.WorkflowID, pr)
-	if err != nil || !ok {
-		return false, err
-	}
-	if !verifyWorkflowPin(ctx, gh, owner, repo, t, pr, run.Path) {
-		return false, nil
-	}
-	gates, ok, err := verifyRequiredWorkflows(ctx, gh, owner, repo, repoFull, t.RequiredWorkflows, pr, linked.Base.SHA)
+	run, cand, allSuccess, ok, err := evaluatePRCandidate(ctx, gh, owner, repo, repoFull, t, pr)
 	if err != nil || !ok {
 		return false, err
 	}
 	comments, err := gh.issueComments(ctx, owner, repo, pr.Number)
 	if err != nil {
 		return false, err
+	}
+	dispatch, err := shouldDispatchComment(comments, p.appID, botID, cand, allSuccess)
+	if err != nil || !dispatch {
+		return false, err
+	}
+	inFlight, err := p.isPublicationInFlight(ctx, gh, owner, repo, pr.Number)
+	if err != nil || inFlight {
+		return false, err
+	}
+	return p.dispatchRun(ctx, repoFull, pr.Number, run)
+}
+
+func evaluatePRCandidate(ctx context.Context, gh *ghClient, owner, repo, repoFull string, t target, pr pullRequest) (workflowRun, candidateObservation, bool, bool, error) {
+	run, linked, ok, err := latestTerminalRun(ctx, gh, owner, repo, repoFull, t.WorkflowID, pr)
+	if err != nil || !ok {
+		return workflowRun{}, candidateObservation{}, false, false, err
+	}
+	pinOK, err := verifyWorkflowPin(ctx, gh, owner, repo, t, pr, run.Path)
+	if err != nil || !pinOK {
+		return workflowRun{}, candidateObservation{}, false, false, err
+	}
+	gates, gatesOK, ok, err := verifyRequiredWorkflows(ctx, gh, owner, repo, repoFull, t.RequiredWorkflows, pr, linked.Base.SHA)
+	if err != nil || !ok {
+		return workflowRun{}, candidateObservation{}, false, false, err
 	}
 	cand := candidateObservation{
 		headSHA:      pr.Head.SHA,
@@ -155,12 +212,13 @@ func (p poller) maybeDispatchPR(ctx context.Context, gh *ghClient, owner, repo, 
 		runAttempt:   run.RunAttempt,
 		gateVersions: gates,
 	}
-	if !shouldDispatchComment(comments, p.appID, botID, cand) {
-		return false, nil
-	}
+	return run, cand, run.Conclusion == "success" && gatesOK, true, nil
+}
+
+func (p poller) dispatchRun(ctx context.Context, repoFull string, prNumber int64, run workflowRun) (bool, error) {
 	args := []string{
 		repoFull,
-		strconv.FormatInt(pr.Number, 10),
+		strconv.FormatInt(prNumber, 10),
 		strconv.FormatInt(run.ID, 10),
 		strconv.FormatInt(run.RunAttempt, 10),
 	}
@@ -168,11 +226,32 @@ func (p poller) maybeDispatchPR(ctx context.Context, gh *ghClient, owner, repo, 
 	if err != nil {
 		return false, err
 	}
-	p.logInfo("dispatched recording-publisher", "repo", repoFull, "pr", pr.Number, "run_id", run.ID, "run_attempt", run.RunAttempt, "operation", op)
+	p.logInfo("dispatched recording-publisher", "repo", repoFull, "pr", prNumber, "run_id", run.ID, "run_attempt", run.RunAttempt, "operation", op)
 	return true, nil
 }
 
-func latestSuccessRun(ctx context.Context, gh *ghClient, owner, repo, repoFull string, workflowID int64, pr pullRequest) (workflowRun, linkedPull, bool, error) {
+func (p poller) isPublicationInFlight(ctx context.Context, gh *ghClient, owner, repo string, prNumber int64) (bool, error) {
+	commit, exists, err := gh.recordingRefCommit(ctx, owner, repo, prNumber)
+	if err != nil || !exists {
+		return false, err
+	}
+	const prefix = "Factory recording publication\n\n"
+	if !strings.HasPrefix(commit.Message, prefix) {
+		return false, errors.New("reserved recording ref contains an unknown commit")
+	}
+	var state struct {
+		Phase string `json:"phase"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(commit.Message, prefix)), &state); err != nil {
+		return false, fmt.Errorf("invalid recording reservation state: %w", err)
+	}
+	if state.Phase != "posting" || commit.Committer.Date.IsZero() {
+		return false, nil
+	}
+	return p.currentTime().Sub(commit.Committer.Date.UTC()) <= reservationFence, nil
+}
+
+func latestTerminalRun(ctx context.Context, gh *ghClient, owner, repo, repoFull string, workflowID int64, pr pullRequest) (workflowRun, linkedPull, bool, error) {
 	runs, err := gh.workflowRuns(ctx, owner, repo, workflowID, pr.Head.SHA)
 	if err != nil {
 		return workflowRun{}, linkedPull{}, false, err
@@ -181,7 +260,7 @@ func latestSuccessRun(ctx context.Context, gh *ghClient, owner, repo, repoFull s
 	if !found {
 		return workflowRun{}, linkedPull{}, false, nil
 	}
-	if best.Status != "completed" || best.Conclusion != "success" || best.RunAttempt < 1 {
+	if best.Status != "completed" || !terminalConclusions[best.Conclusion] || best.RunAttempt < 1 {
 		return workflowRun{}, linkedPull{}, false, nil
 	}
 	return best, linked, true, nil
@@ -244,41 +323,62 @@ func findLinkedPR(links []linkedPull, pr pullRequest) (linkedPull, bool) {
 	return matched, count == 1
 }
 
-func verifyWorkflowPin(ctx context.Context, gh *ghClient, owner, repo string, t target, pr pullRequest, path string) bool {
-	if !workflowPathPattern.MatchString(path) || !shaPattern.MatchString(pr.MergeCommitSHA) {
-		return false
+func workflowBlobForRef(ctx context.Context, gh *ghClient, owner, repo, path, ref string) (string, bool, error) {
+	sha, err := gh.workflowBlobSHA(ctx, owner, repo, path, ref)
+	if err == nil {
+		return sha, true, nil
 	}
-	expected := t.WorkflowBlobSHA
-	if expected == "" {
-		if pr.Base.Repo.DefaultBranch == "" {
-			return false
-		}
-		var err error
-		expected, err = gh.workflowBlobSHA(ctx, owner, repo, path, pr.Base.Repo.DefaultBranch)
-		if err != nil {
-			return false
-		}
+	if errors.Is(err, errNotFound) {
+		return "", false, nil
 	}
-	actual, err := gh.workflowBlobSHA(ctx, owner, repo, path, pr.MergeCommitSHA)
-	return err == nil && actual == expected
+	return "", false, err
 }
 
-func verifyRequiredWorkflows(ctx context.Context, gh *ghClient, owner, repo, repoFull string, required []int64, pr pullRequest, baseSHA string) (map[string][2]int64, bool, error) {
+func expectedWorkflowBlob(ctx context.Context, gh *ghClient, owner, repo string, t target, pr pullRequest, path string) (string, bool, error) {
+	if t.WorkflowBlobSHA != "" {
+		return t.WorkflowBlobSHA, true, nil
+	}
+	if pr.Base.Repo.DefaultBranch == "" {
+		return "", false, nil
+	}
+	return workflowBlobForRef(ctx, gh, owner, repo, path, pr.Base.Repo.DefaultBranch)
+}
+
+func verifyWorkflowPin(ctx context.Context, gh *ghClient, owner, repo string, t target, pr pullRequest, path string) (bool, error) {
+	if !workflowPathPattern.MatchString(path) || !shaPattern.MatchString(pr.MergeCommitSHA) {
+		return false, nil
+	}
+	expected, ok, err := expectedWorkflowBlob(ctx, gh, owner, repo, t, pr, path)
+	if err != nil || !ok {
+		return false, err
+	}
+	actual, ok, err := workflowBlobForRef(ctx, gh, owner, repo, path, pr.MergeCommitSHA)
+	if err != nil || !ok {
+		return false, err
+	}
+	return actual == expected, nil
+}
+
+func verifyRequiredWorkflows(ctx context.Context, gh *ghClient, owner, repo, repoFull string, required []int64, pr pullRequest, baseSHA string) (map[string][2]int64, bool, bool, error) {
 	if len(required) == 0 {
-		return nil, true, nil
+		return nil, true, true, nil
 	}
 	versions := make(map[string][2]int64, len(required))
+	allSuccess := true
 	for _, wfID := range required {
-		run, linked, ok, err := latestSuccessRun(ctx, gh, owner, repo, repoFull, wfID, pr)
+		run, linked, ok, err := latestTerminalRun(ctx, gh, owner, repo, repoFull, wfID, pr)
 		if err != nil || !ok {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if baseSHA != "" && linked.Base.SHA != "" && linked.Base.SHA != baseSHA {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		versions[strconv.FormatInt(wfID, 10)] = [2]int64{run.ID, run.RunAttempt}
+		if run.Conclusion != "success" {
+			allSuccess = false
+		}
 	}
-	return versions, true, nil
+	return versions, allSuccess, true, nil
 }
 
 type candidateObservation struct {
@@ -307,7 +407,7 @@ func commentOwnedByApp(c issueComment, appID, botUserID int64) bool {
 	return true
 }
 
-func shouldDispatchComment(comments []issueComment, appID, botUserID int64, cand candidateObservation) bool {
+func shouldDispatchComment(comments []issueComment, appID, botUserID int64, cand candidateObservation, allSuccess bool) (bool, error) {
 	var owned []issueComment
 	for _, c := range comments {
 		if commentOwnedByApp(c, appID, botUserID) && strings.Contains(c.Body, evidenceMarker) {
@@ -315,16 +415,16 @@ func shouldDispatchComment(comments []issueComment, appID, botUserID int64, cand
 		}
 	}
 	if len(owned) == 0 {
-		return true
+		return allSuccess, nil
 	}
 	if len(owned) > 1 {
-		return false
+		return false, errors.New("multiple Factory App recording comments")
 	}
 	prior, ok := parseCommentMeta(owned[0].Body)
 	if !ok {
-		return false
+		return false, errors.New("malformed Factory App recording comment metadata")
 	}
-	return observationAdvances(cand, prior)
+	return observationAdvances(cand, prior), nil
 }
 
 func parseCommentMeta(body string) (parsedMeta, bool) {

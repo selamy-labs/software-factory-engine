@@ -147,6 +147,8 @@ type fakeRepoState struct {
 	runs     map[int64][]workflowRun
 	blobs    map[string]string
 	comments map[int64][]issueComment
+	refs     map[string]string
+	commits  map[string]gitCommitInfo
 }
 
 type fakeGitHubServer struct {
@@ -253,6 +255,21 @@ func (f *fakeGitHubServer) handleRepo(w http.ResponseWriter, r *http.Request, st
 	case len(tail) == 3 && tail[0] == "issues" && tail[2] == "comments":
 		prNum, _ := strconv.ParseInt(tail[1], 10, 64)
 		_ = json.NewEncoder(w).Encode(state.comments[prNum])
+	case len(tail) >= 3 && tail[0] == "git" && tail[1] == "ref":
+		ref := strings.Join(tail[2:], "/")
+		sha, ok := state.refs[ref]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": sha}})
+	case len(tail) == 3 && tail[0] == "git" && tail[1] == "commits":
+		commit, ok := state.commits[tail[2]]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(commit)
 	default:
 		http.NotFound(w, r)
 	}
@@ -398,6 +415,7 @@ func TestPollerScenarios(t *testing.T) {
 			appID:       42,
 			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
 			maxDispatch: 10,
+			now:         func() time.Time { return time.Unix(0, 0) },
 			mint: func(_ context.Context, owner, repo string) (string, error) {
 				if owner != "example-org" || repo != "repo-a" {
 					t.Fatalf("minted for unconfigured repo %s/%s", owner, repo)
@@ -478,6 +496,7 @@ func TestPollerScenarios(t *testing.T) {
 			appID:       42,
 			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
 			maxDispatch: 1, // Cap at 1 dispatch!
+			now:         func() time.Time { return time.Unix(0, 0) },
 			mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
 			runJob: func(_ context.Context, _ string, args []string) (string, error) {
 				dispatches = append(dispatches, args)
@@ -641,30 +660,30 @@ func TestObservationAndCommentMetadataEdgeCases(t *testing.T) {
 	// Gate version advancement on same run_id and run_attempt.
 	c := makeEvidenceComment(9001, 42, testHeadSHA1, 500, 1, now, map[string][2]int64{"5678": {800, 1}})
 	candSame := candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 500, runAttempt: 1, gateVersions: map[string][2]int64{"5678": {800, 1}}}
-	if shouldDispatchComment([]issueComment{c}, 42, 9001, candSame) {
-		t.Fatal("dispatched identical gate versions")
+	if ok, err := shouldDispatchComment([]issueComment{c}, 42, 9001, candSame, true); err != nil || ok {
+		t.Fatalf("dispatched identical gate versions: ok=%v err=%v", ok, err)
 	}
 	candGateRerun := candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 500, runAttempt: 1, gateVersions: map[string][2]int64{"5678": {800, 2}}}
-	if !shouldDispatchComment([]issueComment{c}, 42, 9001, candGateRerun) {
-		t.Fatal("failed to dispatch when required gate attempt advanced")
+	if ok, err := shouldDispatchComment([]issueComment{c}, 42, 9001, candGateRerun, true); err != nil || !ok {
+		t.Fatalf("failed to dispatch when required gate attempt advanced: ok=%v err=%v", ok, err)
 	}
 
 	// Numeric run_id and new head SHA.
 	numMeta := issueComment{Body: evidenceMarker + "\n<!-- story-evidence-meta:{\"pr_head_sha\":\"" + testHeadSHA1 + "\",\"run_id\":500,\"run_attempt\":1} -->"}
 	numMeta.User.ID = 9001
 	numMeta.User.Type = "Bot"
-	if !shouldDispatchComment([]issueComment{numMeta}, 42, 9001, candidateObservation{headSHA: testHeadSHA2, runID: 501, runAttempt: 1}) {
-		t.Fatal("failed to dispatch on new head SHA")
+	if ok, err := shouldDispatchComment([]issueComment{numMeta}, 42, 9001, candidateObservation{headSHA: testHeadSHA2, runID: 501, runAttempt: 1}, true); err != nil || !ok {
+		t.Fatalf("failed to dispatch on new head SHA: ok=%v err=%v", ok, err)
 	}
 
-	// Multiple or malformed App comments fail closed.
-	if shouldDispatchComment([]issueComment{c, c}, 42, 9001, candGateRerun) {
-		t.Fatal("dispatched with duplicate App comments")
+	// Multiple or malformed App comments fail closed with an error.
+	if ok, err := shouldDispatchComment([]issueComment{c, c}, 42, 9001, candGateRerun, true); err == nil || ok {
+		t.Fatalf("expected error with duplicate App comments: ok=%v err=%v", ok, err)
 	}
 	malformed := c
 	malformed.Body = evidenceMarker + "\n<!-- story-evidence-meta:not-json -->"
-	if shouldDispatchComment([]issueComment{malformed}, 42, 9001, candGateRerun) {
-		t.Fatal("dispatched with malformed metadata")
+	if ok, err := shouldDispatchComment([]issueComment{malformed}, 42, 9001, candGateRerun, true); err == nil || ok {
+		t.Fatalf("expected error with malformed metadata: ok=%v err=%v", ok, err)
 	}
 
 	// Off-host pagination Link header must be rejected.
@@ -720,8 +739,8 @@ func TestGitHubClientErrorsAndRunSelectionEdgeCases(t *testing.T) {
 
 	// Older observation timestamp never advances.
 	oldComment := makeEvidenceComment(9001, 42, testHeadSHA2, 999, 1, now.Add(time.Hour), nil)
-	if shouldDispatchComment([]issueComment{oldComment}, 42, 9001, candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 1000, runAttempt: 1}) {
-		t.Fatal("dispatched older observation")
+	if ok, err := shouldDispatchComment([]issueComment{oldComment}, 42, 9001, candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 1000, runAttempt: 1}, true); err != nil || ok {
+		t.Fatalf("dispatched older observation: ok=%v err=%v", ok, err)
 	}
 
 	// GitHub HTTP error and identity mismatch handling.
@@ -851,16 +870,16 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 	}
 
 	// verifyWorkflowPin failure modes.
-	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, "not-a-workflow.yml") {
-		t.Fatal("accepted invalid workflow path")
+	if ok, err := verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, "not-a-workflow.yml"); err != nil || ok {
+		t.Fatalf("accepted invalid workflow path: ok=%v err=%v", ok, err)
 	}
 	prNoDefault := pr
 	prNoDefault.Base.Repo.DefaultBranch = ""
-	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, prNoDefault, wfPath) {
-		t.Fatal("accepted empty default branch")
+	if ok, err := verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, prNoDefault, wfPath); err != nil || ok {
+		t.Fatalf("accepted empty default branch: ok=%v err=%v", ok, err)
 	}
-	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, wfPath) {
-		t.Fatal("accepted failing blob fetch")
+	if ok, err := verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, wfPath); err == nil || ok {
+		t.Fatalf("expected error on failing blob fetch: ok=%v err=%v", ok, err)
 	}
 
 	// verifyRequiredWorkflows base SHA mismatch.
@@ -871,7 +890,7 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 		runs: map[int64][]workflowRun{5678: {gateRun}},
 	}
 	ghClient := newGHClient(gh.srv.URL, gh.srv.Client(), "tok")
-	if _, ok, err := verifyRequiredWorkflows(context.Background(), ghClient, "example-org", "repo", "example-org/repo", []int64{5678}, pr, testBaseSHA); err != nil || ok {
+	if _, _, ok, err := verifyRequiredWorkflows(context.Background(), ghClient, "example-org", "repo", "example-org/repo", []int64{5678}, pr, testBaseSHA); err != nil || ok {
 		t.Fatalf("expected base SHA mismatch skip, got ok=%v err=%v", ok, err)
 	}
 
@@ -911,7 +930,7 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 		t.Fatal("expected invalid policy JSON error")
 	}
 
-	// runJob error during maybeDispatchPR logs warning and continues.
+	// runJob error during maybeDispatchPR logs warning AND returns error so pass exits non-zero.
 	validPolicy := filepath.Join(t.TempDir(), "ok.json")
 	if err := os.WriteFile(validPolicy, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":11,"artifact":"a","checkout":"head"}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -930,14 +949,242 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 		appID:       42,
 		jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
 		maxDispatch: 5,
+		now:         func() time.Time { return time.Unix(0, 0) },
 		mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
 		runJob:      func(context.Context, string, []string) (string, error) { return "", errors.New("cloud run 503") },
 		log:         slog.New(slog.NewJSONHandler(&logBuf, nil)),
 	}
 	summary, err := pRunErr.poll(context.Background())
-	if err != nil || summary.Dispatched != 0 || !strings.Contains(logBuf.String(), "cloud run 503") {
-		t.Fatalf("expected logged warning on runJob failure, got summary=%+v err=%v log=%s", summary, err, logBuf.String())
+	if err == nil || !strings.Contains(err.Error(), "cloud run 503") || summary.Dispatched != 0 || !strings.Contains(logBuf.String(), "cloud run 503") {
+		t.Fatalf("expected propagated error and logged warning on runJob failure, got summary=%+v err=%v log=%s", summary, err, logBuf.String())
 	}
+}
+
+func TestReviewFindingsStaleFailureErrorsAndStarvation(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	wfPath := ".github/workflows/ci.yml"
+	repo := "example-org/repo"
+
+	// P1: Terminal failure on producer or required workflow dispatches when an earlier App comment exists,
+	// so the publisher can mark the stale recording, and stays idempotent once that failure is recorded.
+	t.Run("terminal failure marks earlier comment stale and stays idempotent", func(t *testing.T) {
+		gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+		gh.repos[repo] = &fakeRepoState{
+			pulls: []pullRequest{
+				// PR 1: earlier verified comment for headSHA1, now headSHA2 producer failed -> DISPATCH.
+				makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA2, testMergeSHA),
+				// PR 2: earlier verified comment for headSHA1 (attempt 1), required gate attempt 2 failed -> DISPATCH.
+				makePR(repo, 10, 10, 1002, 2, "open", testHeadSHA1, testMergeSHA),
+				// PR 3: already marked stale for headSHA2 failure -> SKIP.
+				makePR(repo, 10, 10, 1003, 3, "open", testHeadSHA2, testMergeSHA),
+			},
+			runs: map[int64][]workflowRun{
+				1234: {
+					makeRun(repo, 10, 10, 1234, 7101, 1, "pull_request", "completed", "failure", testHeadSHA2, wfPath, now.Add(time.Minute), 1001, 1),
+					makeRun(repo, 10, 10, 1234, 7102, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1002, 2),
+					makeRun(repo, 10, 10, 1234, 7103, 1, "pull_request", "completed", "failure", testHeadSHA2, wfPath, now.Add(time.Minute), 1003, 3),
+				},
+				5678: {
+					makeRun(repo, 10, 10, 5678, 8101, 1, "pull_request", "completed", "success", testHeadSHA2, wfPath, now.Add(time.Minute), 1001, 1),
+					makeRun(repo, 10, 10, 5678, 8102, 2, "pull_request", "completed", "failure", testHeadSHA1, wfPath, now, 1002, 2),
+					makeRun(repo, 10, 10, 5678, 8103, 1, "pull_request", "completed", "success", testHeadSHA2, wfPath, now.Add(time.Minute), 1003, 3),
+				},
+			},
+			blobs: map[string]string{
+				"main:" + wfPath:            testBlobSHA1,
+				testMergeSHA + ":" + wfPath: testBlobSHA1,
+			},
+			comments: map[int64][]issueComment{
+				1: {makeEvidenceComment(9001, 42, testHeadSHA1, 7001, 1, now, map[string][2]int64{"5678": {8001, 1}})},
+				2: {makeEvidenceComment(9001, 42, testHeadSHA1, 7102, 1, now, map[string][2]int64{"5678": {8102, 1}})},
+				3: {makeEvidenceComment(9001, 42, testHeadSHA2, 7103, 1, now.Add(time.Minute), map[string][2]int64{"5678": {8103, 1}})},
+			},
+		}
+
+		policyFile := filepath.Join(t.TempDir(), "targets.json")
+		if err := os.WriteFile(policyFile, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":1234,"required_workflow_ids":[5678],"artifact":"a","checkout":"head"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var dispatches [][]string
+		p := poller{
+			policyPath:  policyFile,
+			apiBase:     gh.srv.URL,
+			httpClient:  gh.srv.Client(),
+			appID:       42,
+			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+			maxDispatch: 10,
+			now:         func() time.Time { return time.Unix(0, 0) },
+			mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+			runJob: func(_ context.Context, _ string, args []string) (string, error) {
+				dispatches = append(dispatches, args)
+				return "op-stale", nil
+			},
+		}
+		summary, err := p.poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := [][]string{
+			{repo, "1", "7101", "1"},
+			{repo, "2", "7102", "1"},
+		}
+		if summary.Dispatched != 2 || !reflect.DeepEqual(dispatches, want) {
+			t.Fatalf("expected stale failure dispatches %v, got summary=%+v dispatches=%v", want, summary, dispatches)
+		}
+	})
+
+	// P2: Active reservation ref skips without consuming budget, expired reservation retries,
+	// and rotation across passes prevents an early failing PR from starving later PRs.
+	t.Run("active reservation fence and cross-pass rotation prevent budget starvation", func(t *testing.T) {
+		gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+		activeSHA := "5555555555555555555555555555555555555555"
+		expiredSHA := "6666666666666666666666666666666666666666"
+		gh.repos[repo] = &fakeRepoState{
+			pulls: []pullRequest{
+				makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA1, testMergeSHA),
+				makePR(repo, 10, 10, 1002, 2, "open", testHeadSHA1, testMergeSHA),
+			},
+			runs: map[int64][]workflowRun{
+				1234: {
+					makeRun(repo, 10, 10, 1234, 7001, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1001, 1),
+					makeRun(repo, 10, 10, 1234, 7002, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1002, 2),
+				},
+			},
+			blobs: map[string]string{
+				"main:" + wfPath:            testBlobSHA1,
+				testMergeSHA + ":" + wfPath: testBlobSHA1,
+			},
+			comments: map[int64][]issueComment{},
+			refs: map[string]string{
+				"heads/demo-evidence/pr-1": activeSHA,
+			},
+			commits: map[string]gitCommitInfo{
+				activeSHA: {
+					Message: "Factory recording publication\n\n{\"phase\":\"posting\"}",
+					Committer: struct {
+						Date time.Time `json:"date"`
+					}{Date: now.Add(-5 * time.Minute)},
+				},
+				expiredSHA: {
+					Message: "Factory recording publication\n\n{\"phase\":\"posting\"}",
+					Committer: struct {
+						Date time.Time `json:"date"`
+					}{Date: now.Add(-80 * time.Minute)},
+				},
+			},
+		}
+
+		policyFile := filepath.Join(t.TempDir(), "targets.json")
+		if err := os.WriteFile(policyFile, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":1234,"artifact":"a","checkout":"head"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// With PR 1 actively posting within 75m and maxDispatch=1, PR 2 is dispatched instead of wasting budget on PR 1.
+		var dispatches [][]string
+		tickTime := now
+		p := poller{
+			policyPath:  policyFile,
+			apiBase:     gh.srv.URL,
+			httpClient:  gh.srv.Client(),
+			appID:       42,
+			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+			maxDispatch: 1,
+			now:         func() time.Time { return tickTime },
+			mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+			runJob: func(_ context.Context, _ string, args []string) (string, error) {
+				dispatches = append(dispatches, args)
+				return "op-ok", nil
+			},
+		}
+		summary, err := p.poll(context.Background())
+		if err != nil || summary.Dispatched != 1 || !reflect.DeepEqual(dispatches, [][]string{{repo, "2", "7002", "1"}}) {
+			t.Fatalf("expected PR 2 dispatched while PR 1 posting is active, got summary=%+v dispatches=%v err=%v", summary, dispatches, err)
+		}
+
+		// Without active reservation (e.g. PR 1's publisher keeps failing before reserving) and maxDispatch=1:
+		// Pass 1 (t=0) dispatches PR 1; Pass 2 (t=+1m) rotates PR 2 ahead of PR 1 so PR 2 is not starved.
+		delete(gh.repos[repo].refs, "heads/demo-evidence/pr-1")
+		dispatches = nil
+		tickTime = time.Unix(0, 0)
+		if _, err := p.poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		tickTime = time.Unix(60, 0)
+		if _, err := p.poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantRotation := [][]string{
+			{repo, "1", "7001", "1"},
+			{repo, "2", "7002", "1"},
+		}
+		if !reflect.DeepEqual(dispatches, wantRotation) {
+			t.Fatalf("expected rotated dispatches %v, got %v", wantRotation, dispatches)
+		}
+
+		// Expired posting reservation (>75m) is eligible for takeover dispatch.
+		gh.repos[repo].refs["heads/demo-evidence/pr-1"] = expiredSHA
+		dispatches = nil
+		tickTime = now
+		p.maxDispatch = 2
+		if _, err := p.poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(dispatches) != 2 {
+			t.Fatalf("expected expired reservation to allow dispatch, got %v", dispatches)
+		}
+	})
+
+	// P2: Per-PR dispatch error does not abort remaining PRs AND still causes poll() + run() to return failure.
+	t.Run("partial PR error continues remaining PRs and fails run exit code", func(t *testing.T) {
+		gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+		gh.repos[repo] = &fakeRepoState{
+			pulls: []pullRequest{
+				makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA1, testMergeSHA),
+				makePR(repo, 10, 10, 1002, 2, "open", testHeadSHA1, testMergeSHA),
+			},
+			runs: map[int64][]workflowRun{
+				1234: {
+					makeRun(repo, 10, 10, 1234, 7001, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1001, 1),
+					makeRun(repo, 10, 10, 1234, 7002, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1002, 2),
+				},
+			},
+			blobs: map[string]string{
+				"main:" + wfPath:            testBlobSHA1,
+				testMergeSHA + ":" + wfPath: testBlobSHA1,
+			},
+			comments: map[int64][]issueComment{},
+		}
+		policyFile := filepath.Join(t.TempDir(), "targets.json")
+		if err := os.WriteFile(policyFile, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":1234,"artifact":"a","checkout":"head"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var succeeded [][]string
+		var stdout, stderr bytes.Buffer
+		code := run(nil, mapGetenv(testEnvMap()), &stdout, &stderr, func(_ settings, log *slog.Logger) poller {
+			return poller{
+				policyPath:  policyFile,
+				apiBase:     gh.srv.URL,
+				httpClient:  gh.srv.Client(),
+				appID:       42,
+				jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+				maxDispatch: 1,
+				now:         func() time.Time { return time.Unix(0, 0) },
+				mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+				runJob: func(_ context.Context, _ string, args []string) (string, error) {
+					if args[1] == "1" {
+						return "", errors.New("permission denied")
+					}
+					succeeded = append(succeeded, args)
+					return "op-2", nil
+				},
+				log: log,
+			}
+		})
+		if code != 1 || len(succeeded) != 1 || succeeded[0][1] != "2" || !strings.Contains(stderr.String(), "permission denied") {
+			t.Fatalf("expected exit 1 with PR 2 still dispatched, code=%d succeeded=%v stderr=%s", code, succeeded, stderr.String())
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
