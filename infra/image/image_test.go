@@ -214,6 +214,27 @@ func TestRecordingPublisherImage(t *testing.T) {
 	}
 }
 
+func TestRecordingPollerImage(t *testing.T) {
+	image := loadImage(t, workspace+"infra/image/recording_poller_image", keepService)
+	first := assertBase(t, image, fromEnv(t, "DISTROLESS_BASE"), 1)
+	binary := bytesOf(t, fromEnv(t, "RECORDING_POLLER_BINARY"))
+	spec := ociimage.Spec{
+		User:          "65532:65532",
+		Entrypoint:    []string{"/recording-poller"},
+		Env:           []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"},
+		WorkingDir:    "/home/nonroot",
+		Files:         []ociimage.File{{Path: "/recording-poller", Mode: 0o755, Same: binary, Static: true}},
+		FirstOwnLayer: first,
+		Owners:        []int{0},
+		Forbidden:     []string{"/home/dev", "/tmp/", "execroot", "bazel-out"},
+	}
+	assertNoProblems(t, image, spec)
+	bundle, err := image.Read("/etc/ssl/certs/ca-certificates.crt")
+	if err != nil || strings.Count(string(bundle), "BEGIN CERTIFICATE") < 100 {
+		t.Fatal("image lacks a usable CA certificate bundle")
+	}
+}
+
 func tool(path string, t *testing.T, source []byte) ociimage.File {
 	t.Helper()
 	return ociimage.File{Path: path, Mode: 0o755, Same: source}

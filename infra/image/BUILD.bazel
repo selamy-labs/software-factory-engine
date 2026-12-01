@@ -13,6 +13,7 @@ _MANUAL = ["manual"]
 
 exports_files([
     "keys/debian-archive-keyring.gpg",
+    "recording_poller_smoke.sh",
     "recording_publisher_smoke.sh",
     "worker/smoke.sh",
 ])
@@ -116,6 +117,28 @@ oci_image(
 oci_push(
     name = "push_recording_publisher",
     image = ":recording_publisher_image",
+    tags = _MANUAL,
+)
+
+pkg_tar(
+    name = "recording_poller_binary_layer",
+    extension = "tar.gz",
+    files = {"//cmd/recording-poller": "/recording-poller"},
+    mode = "0755",
+)
+
+oci_image(
+    name = "recording_poller_image",
+    base = "@distroless_static_nonroot_linux_amd64",
+    entrypoint = ["/recording-poller"],
+    tags = _MANUAL,
+    tars = [":recording_poller_binary_layer"],
+    user = "65532:65532",
+)
+
+oci_push(
+    name = "push_recording_poller",
+    image = ":recording_poller_image",
     tags = _MANUAL,
 )
 
@@ -394,6 +417,20 @@ filegroup(
     tags = _MANUAL,
 )
 
+oci_load(
+    name = "recording_poller_load",
+    image = ":recording_poller_image",
+    repo_tags = ["factory-recording-poller:smoke"],
+    tags = _MANUAL,
+)
+
+filegroup(
+    name = "recording_poller_tarball",
+    srcs = [":recording_poller_load"],
+    output_group = "tarball",
+    tags = _MANUAL,
+)
+
 # No repository is set here, so a bare `bazel run` refuses before contacting
 # anything. infra/deploy/cloudbuild-build.yaml.example supplies --repository and --tag.
 [oci_push(
@@ -432,6 +469,7 @@ go_test(
         ":push_controller",
         ":push_publisher",
         ":push_worker",
+        ":recording_poller_image",
         ":recording_publisher_image",
         ":worker_image",
         "//:MODULE.bazel",
@@ -440,6 +478,7 @@ go_test(
         "//cmd/controller",
         "//cmd/launcher",
         "//cmd/publisher",
+        "//cmd/recording-poller",
         "//infra/profiles:model-keys.json",
         "//infra/profiles:standard-v1.json",
         "//infra/profiles:tenants/example-org.json",
@@ -459,6 +498,7 @@ go_test(
         "OPENCODE": "$(rlocationpath @opencode_linux_amd64//:opencode)",
         "PREK": "$(rlocationpath @multitool//tools/prek)",
         "PUBLISHER_BINARY": "$(rlocationpath //cmd/publisher)",
+        "RECORDING_POLLER_BINARY": "$(rlocationpath //cmd/recording-poller)",
     },
     tags = _MANUAL,
     deps = ["//tools/deploy/ociimage"],

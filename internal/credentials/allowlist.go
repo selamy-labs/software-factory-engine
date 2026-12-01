@@ -55,6 +55,8 @@ var (
 	KeyFactoryAgentModel               = Key{name: "FACTORY_AGENT_MODEL"}
 	KeyFactoryPublisherAppID           = Key{name: "FACTORY_PUBLISHER_APP_ID"}
 	KeyFactoryPublisherAppKeySecret    = Key{name: "FACTORY_PUBLISHER_APP_KEY_SECRET"}
+	KeyFactoryRecordingPublisherJob    = Key{name: "FACTORY_RECORDING_PUBLISHER_JOB"}
+	KeyFactoryPollerMaxDispatch        = Key{name: "FACTORY_POLLER_MAX_DISPATCH"}
 )
 
 // ReviewedFactoryEnvAllowlist is the authoritative, reviewed set of FACTORY_*
@@ -85,6 +87,8 @@ var ReviewedFactoryEnvAllowlist = map[string]bool{
 	"FACTORY_AGENT_MODEL":                true,
 	"FACTORY_PUBLISHER_APP_ID":           true,
 	"FACTORY_PUBLISHER_APP_KEY_SECRET":   true,
+	"FACTORY_RECORDING_PUBLISHER_JOB":    true,
+	"FACTORY_POLLER_MAX_DISPATCH":        true,
 }
 
 // Getenv retrieves the value of the environment variable named by k.

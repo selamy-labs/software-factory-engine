@@ -1,0 +1,45 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+exports_files(["README.md"])
+
+go_library(
+    name = "recording_poller_lib",
+    srcs = [
+        "github.go",
+        "main.go",
+        "policy.go",
+        "poller.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/cmd/recording-poller",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/credentials",
+        "//internal/gcp",
+        "//internal/github",
+    ],
+)
+
+go_binary(
+    name = "recording-poller",
+    embed = [":recording_poller_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "recording_poller_test",
+    srcs = ["main_test.go"],
+    embed = [":recording_poller_lib"],
+    deps = ["//internal/credentials"],
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//visibility:public"],
+)

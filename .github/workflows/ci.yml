@@ -103,6 +103,12 @@ jobs:
           docker load -i "$(bazelisk info bazel-bin)/infra/image/recording_publisher_load/tarball.tar"
           ./infra/image/recording_publisher_smoke.sh factory-recording-publisher:smoke
 
+      - name: Smoke test recording poller image
+        run: |
+          bazelisk build //infra/image:recording_poller_tarball
+          docker load -i "$(bazelisk info bazel-bin)/infra/image/recording_poller_load/tarball.tar"
+          ./infra/image/recording_poller_smoke.sh factory-recording-poller:smoke
+
       - name: Record the synthetic board and operator CLI
         env:
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
