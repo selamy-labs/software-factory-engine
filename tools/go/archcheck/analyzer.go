@@ -42,6 +42,8 @@ var reviewedFactoryEnvs = map[string]bool{
 	"FACTORY_AGENT_MODEL":                true,
 	"FACTORY_PUBLISHER_APP_ID":           true,
 	"FACTORY_PUBLISHER_APP_KEY_SECRET":   true,
+	"FACTORY_RECORDING_PUBLISHER_JOB":    true,
+	"FACTORY_POLLER_MAX_DISPATCH":        true,
 }
 var allowedSystemEnvs = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "TERM": true, "LANG": true,

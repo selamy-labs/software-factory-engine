@@ -6,6 +6,7 @@ go_library(
     name = "gcp",
     srcs = [
         "bundler.go",
+        "cloudrun.go",
         "gcp.go",
         "openrouter.go",
         "secrets.go",
@@ -33,6 +34,7 @@ go_test(
     name = "gcp_test",
     srcs = [
         "bundler_test.go",
+        "cloudrun_test.go",
         "contract_test.go",
         "gcp_test.go",
         "live_test.go",

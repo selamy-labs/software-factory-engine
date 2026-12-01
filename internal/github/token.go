@@ -24,6 +24,25 @@ func (c *Client) InstallationToken(ctx context.Context, owner, repo string) (str
 // three permissions used by the trusted recording publisher. The broad
 // installation token cache is deliberately separate from this mint.
 func (c *Client) RecordingToken(ctx context.Context, owner, repo string) (string, error) {
+	return c.scopedToken(ctx, owner, repo, map[string]string{
+		"actions":       "read",
+		"contents":      "write",
+		"pull_requests": "write",
+	})
+}
+
+// RecordingPollerToken mints a fresh read-only token limited to a single
+// repository for polling open pull requests, workflow runs, workflow files,
+// and pull request comments.
+func (c *Client) RecordingPollerToken(ctx context.Context, owner, repo string) (string, error) {
+	return c.scopedToken(ctx, owner, repo, map[string]string{
+		"actions":       "read",
+		"contents":      "read",
+		"pull_requests": "read",
+	})
+}
+
+func (c *Client) scopedToken(ctx context.Context, owner, repo string, permissions map[string]string) (string, error) {
 	id, err := c.InstallationForRepository(ctx, owner, repo)
 	if err != nil {
 		return "", err
@@ -34,7 +53,7 @@ func (c *Client) RecordingToken(ctx context.Context, owner, repo string) (string
 	}
 	request := map[string]any{
 		"repositories": []string{repo},
-		"permissions":  map[string]string{"actions": "read", "contents": "write", "pull_requests": "write"},
+		"permissions":  permissions,
 	}
 	var reply struct {
 		Token string `json:"token"`

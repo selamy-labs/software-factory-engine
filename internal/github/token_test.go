@@ -50,8 +50,9 @@ func TestInstallationTokenRefusesAnUninstalledRepository(t *testing.T) {
 // captureRecordingMint witnesses the authorization request over a real HTTP
 // request body before forwarding to the existing authenticated GitHub fixture.
 type captureRecordingMint struct {
-	t     *testing.T
-	count int
+	t           *testing.T
+	count       int
+	permissions map[string]any
 }
 
 func (c *captureRecordingMint) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -66,7 +67,7 @@ func (c *captureRecordingMint) RoundTrip(req *http.Request) (*http.Response, err
 		if err := json.Unmarshal(b, &payload); err != nil {
 			c.t.Fatal(err)
 		}
-		expected := map[string]any{"repositories": []any{repo}, "permissions": map[string]any{"actions": "read", "contents": "write", "pull_requests": "write"}}
+		expected := map[string]any{"repositories": []any{repo}, "permissions": c.permissions}
 		if !reflect.DeepEqual(payload, expected) {
 			c.t.Fatal("recording token failed scope check")
 		}
@@ -78,7 +79,10 @@ func (c *captureRecordingMint) RoundTrip(req *http.Request) (*http.Response, err
 func TestScopedRecordingToken(t *testing.T) {
 	g := newFakeGitHub(t)
 	c := g.client(t)
-	capture := &captureRecordingMint{t: t}
+	capture := &captureRecordingMint{
+		t:           t,
+		permissions: map[string]any{"actions": "read", "contents": "write", "pull_requests": "write"},
+	}
 	c.HTTP = &http.Client{Transport: capture}
 	for i := 0; i < 2; i++ {
 		result, err := c.RecordingToken(context.Background(), owner, repo)
@@ -88,5 +92,22 @@ func TestScopedRecordingToken(t *testing.T) {
 	}
 	if capture.count != 2 {
 		t.Fatalf("got %d scoped mints, want two", capture.count)
+	}
+}
+
+func TestScopedRecordingPollerToken(t *testing.T) {
+	g := newFakeGitHub(t)
+	c := g.client(t)
+	capture := &captureRecordingMint{
+		t:           t,
+		permissions: map[string]any{"actions": "read", "contents": "read", "pull_requests": "read"},
+	}
+	c.HTTP = &http.Client{Transport: capture}
+	result, err := c.RecordingPollerToken(context.Background(), owner, repo)
+	if err != nil || result == "" {
+		t.Fatal("recording poller token failed", err)
+	}
+	if capture.count != 1 {
+		t.Fatalf("got %d scoped mints, want one", capture.count)
 	}
 }
