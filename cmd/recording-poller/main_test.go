@@ -747,4 +747,207 @@ func TestGitHubClientErrorsAndRunSelectionEdgeCases(t *testing.T) {
 	if err := c.getJSON(context.Background(), "no-leading-slash", nil); err == nil {
 		t.Fatal("expected invalid path error")
 	}
+	if err := c.getPages(context.Background(), "no-leading-slash", nil); err == nil {
+		t.Fatal("expected invalid pages path error")
+	}
+	if _, err := c.workflowRuns(context.Background(), "example-org", "repo", 1, testHeadSHA1); err == nil {
+		t.Fatal("expected HTTP 502 error on workflowRuns")
+	}
+	if _, err := c.issueComments(context.Background(), "example-org", "repo", 1); err == nil {
+		t.Fatal("expected HTTP 502 error on issueComments")
+	}
+}
+
+func TestAdditionalCoverageBranches(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	wfPath := ".github/workflows/ci.yml"
+
+	// ghClient error decoding, truncated error body, bot verification errors, blob validation, pagination errors.
+	badClient := newGHClient("https://api.github.com", &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/apps/ok-app":
+			return jsonResp(http.StatusOK, `{"id":42,"slug":"ok-app"}`), nil
+		case "/users/ok-app[bot]":
+			return jsonResp(http.StatusOK, `{"id":0,"type":"User","login":"other"}`), nil
+		case "/repos/example-org/repo/contents/" + wfPath:
+			return jsonResp(http.StatusOK, `{"type":"dir","path":"`+wfPath+`","sha":"`+testBlobSHA1+`"}`), nil
+		case "/repos/example-org/repo/pulls":
+			if r.URL.Query().Get("page") == "bad-link" {
+				resp := jsonResp(http.StatusOK, `[]`)
+				resp.Header.Set("Link", `<https://evil.example.com/next>; rel="next"`)
+				return resp, nil
+			}
+			return jsonResp(http.StatusOK, `{not-json}`), nil
+		case "/repos/example-org/repo/actions/workflows/1/runs":
+			return jsonResp(http.StatusOK, `{not-json}`), nil
+		case "/repos/example-org/repo/issues/1/comments":
+			return jsonResp(http.StatusOK, `{not-json}`), nil
+		case "/long-error":
+			return jsonResp(http.StatusInternalServerError, strings.Repeat("x", 600)), nil
+		case "/bad-json":
+			return jsonResp(http.StatusOK, `{not-json`), nil
+		default:
+			return nil, errors.New("dial failed")
+		}
+	})}, "tok")
+
+	if _, err := badClient.verifyBotUserID(context.Background(), "missing-app", 42); err == nil {
+		t.Fatal("expected dial error on /apps")
+	}
+	if _, err := badClient.verifyBotUserID(context.Background(), "ok-app", 42); err == nil {
+		t.Fatal("expected unexpected bot account error")
+	}
+	if _, err := badClient.workflowBlobSHA(context.Background(), "example-org", "repo", wfPath, "main"); err == nil {
+		t.Fatal("expected non-file blob error")
+	}
+	if _, err := badClient.openPullRequests(context.Background(), "example-org", "repo"); err == nil {
+		t.Fatal("expected decode error on pulls")
+	}
+	if _, err := badClient.workflowRuns(context.Background(), "example-org", "repo", 1, testHeadSHA1); err == nil {
+		t.Fatal("expected decode error on runs")
+	}
+	if _, err := badClient.issueComments(context.Background(), "example-org", "repo", 1); err == nil {
+		t.Fatal("expected decode error on comments")
+	}
+	if err := badClient.getJSON(context.Background(), "/long-error", &map[string]any{}); err == nil || len(err.Error()) > 560 {
+		t.Fatalf("expected truncated error, got %v", err)
+	}
+	if err := badClient.getJSON(context.Background(), "/bad-json", &map[string]any{}); err == nil {
+		t.Fatal("expected JSON decode error")
+	}
+	if err := badClient.getPages(context.Background(), "/repos/example-org/repo/pulls?page=bad-link", func([]byte) error { return nil }); err == nil {
+		t.Fatal("expected off-host link error")
+	}
+	if badClient.underAPIBase("://bad") {
+		t.Fatal("accepted invalid link URL")
+	}
+	if badClient.underAPIBase("https://user@api.github.com/repos/a/b") {
+		t.Fatal("accepted userinfo in link URL")
+	}
+
+	// Verify runMatchesPR, verifyWorkflowPin, verifyRequiredWorkflows, observationAdvances, gateVersionsAdvance edge cases.
+	pr := makePR("example-org/repo", 10, 10, 100, 1, "open", testHeadSHA1, testMergeSHA)
+	baseRun := makeRun("example-org/repo", 10, 10, 11, 500, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 100, 1)
+
+	wrongWF := baseRun
+	wrongWF.WorkflowID = 99
+	if _, ok := runMatchesPR(wrongWF, 11, "example-org/repo", pr); ok {
+		t.Fatal("matched wrong workflow ID")
+	}
+	wrongRepo := baseRun
+	wrongRepo.Repository.FullName = "example-org/other"
+	if _, ok := runMatchesPR(wrongRepo, 11, "example-org/repo", pr); ok {
+		t.Fatal("matched wrong repository full name")
+	}
+	wrongHeadRepo := baseRun
+	wrongHeadRepo.HeadRepository.ID = 999
+	if _, ok := runMatchesPR(wrongHeadRepo, 11, "example-org/repo", pr); ok {
+		t.Fatal("matched wrong head repository ID")
+	}
+	dupPR := baseRun
+	dupPR.PullRequests = append(dupPR.PullRequests, dupPR.PullRequests[0])
+	if _, ok := runMatchesPR(dupPR, 11, "example-org/repo", pr); ok {
+		t.Fatal("matched ambiguous duplicate pull_requests entries")
+	}
+
+	// verifyWorkflowPin failure modes.
+	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, "not-a-workflow.yml") {
+		t.Fatal("accepted invalid workflow path")
+	}
+	prNoDefault := pr
+	prNoDefault.Base.Repo.DefaultBranch = ""
+	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, prNoDefault, wfPath) {
+		t.Fatal("accepted empty default branch")
+	}
+	if verifyWorkflowPin(context.Background(), badClient, "example-org", "repo", target{}, pr, wfPath) {
+		t.Fatal("accepted failing blob fetch")
+	}
+
+	// verifyRequiredWorkflows base SHA mismatch.
+	gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+	gateRun := makeRun("example-org/repo", 10, 10, 5678, 800, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 100, 1)
+	gateRun.PullRequests[0].Base.SHA = testHeadSHA2 // Mismatched base SHA!
+	gh.repos["example-org/repo"] = &fakeRepoState{
+		runs: map[int64][]workflowRun{5678: {gateRun}},
+	}
+	ghClient := newGHClient(gh.srv.URL, gh.srv.Client(), "tok")
+	if _, ok, err := verifyRequiredWorkflows(context.Background(), ghClient, "example-org", "repo", "example-org/repo", []int64{5678}, pr, testBaseSHA); err != nil || ok {
+		t.Fatalf("expected base SHA mismatch skip, got ok=%v err=%v", ok, err)
+	}
+
+	// parseCommentMeta, observationAdvances, gateVersionsAdvance edge cases.
+	if _, ok := parseCommentMeta(evidenceMarker + evidenceMarker + `<!-- story-evidence-meta:{} -->`); ok {
+		t.Fatal("accepted duplicate evidence marker")
+	}
+	if _, ok := parseCommentMeta(evidenceMarker + `<!-- story-evidence-meta:{"pr_head_sha":"` + testHeadSHA1 + `","run_id":"1","run_attempt":1,"run_started_at":"not-a-time"} -->`); ok {
+		t.Fatal("accepted invalid timestamp")
+	}
+	if _, ok := parseCommentMeta(evidenceMarker + `<!-- story-evidence-meta:{"pr_head_sha":"` + testHeadSHA1 + `","run_id":"bad","run_attempt":1} -->`); ok {
+		t.Fatal("accepted non-numeric run_id")
+	}
+	if observationAdvances(candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 499, runAttempt: 1}, parsedMeta{prHeadSHA: testHeadSHA1, runStartedAt: now, runID: 500, runAttempt: 1}) {
+		t.Fatal("dispatched lower runID")
+	}
+	if observationAdvances(candidateObservation{headSHA: testHeadSHA1, runStartedAt: now, runID: 500, runAttempt: 1}, parsedMeta{prHeadSHA: testHeadSHA1, runStartedAt: now, runID: 500, runAttempt: 2}) {
+		t.Fatal("dispatched lower runAttempt")
+	}
+	if gateVersionsAdvance(map[string][2]int64{"1": {10, 1}}, map[string][2]int64{}) {
+		t.Fatal("advanced with mismatched gate key count")
+	}
+	if gateVersionsAdvance(map[string][2]int64{"1": {9, 1}}, map[string][2]int64{"1": {10, 1}}) {
+		t.Fatal("advanced with lower gate run ID")
+	}
+	if gateVersionsAdvance(map[string][2]int64{"2": {10, 1}}, map[string][2]int64{"1": {10, 1}}) {
+		t.Fatal("advanced with missing gate key")
+	}
+
+	// poller error logging and invalid policy JSON path.
+	invalidPolicy := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(invalidPolicy, []byte(`{`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pBadPolicy := poller{policyPath: invalidPolicy, maxDispatch: 1}
+	if _, err := pBadPolicy.poll(context.Background()); err == nil {
+		t.Fatal("expected invalid policy JSON error")
+	}
+
+	// runJob error during maybeDispatchPR logs warning and continues.
+	validPolicy := filepath.Join(t.TempDir(), "ok.json")
+	if err := os.WriteFile(validPolicy, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":11,"artifact":"a","checkout":"head"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gh.repos["example-org/repo"] = &fakeRepoState{
+		pulls:    []pullRequest{pr},
+		runs:     map[int64][]workflowRun{11: {baseRun}},
+		blobs:    map[string]string{"main:" + wfPath: testBlobSHA1, testMergeSHA + ":" + wfPath: testBlobSHA1},
+		comments: map[int64][]issueComment{},
+	}
+	var logBuf bytes.Buffer
+	pRunErr := poller{
+		policyPath:  validPolicy,
+		apiBase:     gh.srv.URL,
+		httpClient:  gh.srv.Client(),
+		appID:       42,
+		jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+		maxDispatch: 5,
+		mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+		runJob:      func(context.Context, string, []string) (string, error) { return "", errors.New("cloud run 503") },
+		log:         slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	}
+	summary, err := pRunErr.poll(context.Background())
+	if err != nil || summary.Dispatched != 0 || !strings.Contains(logBuf.String(), "cloud run 503") {
+		t.Fatalf("expected logged warning on runJob failure, got summary=%+v err=%v log=%s", summary, err, logBuf.String())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResp(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
 }
