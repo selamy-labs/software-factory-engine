@@ -189,6 +189,7 @@ type workflowRun struct {
 	HeadSHA      string       `json:"head_sha"`
 	Path         string       `json:"path"`
 	CreatedAt    time.Time    `json:"created_at"`
+	RunStartedAt time.Time    `json:"run_started_at"`
 	PullRequests []linkedPull `json:"pull_requests"`
 	Repository   struct {
 		ID       int64  `json:"id"`

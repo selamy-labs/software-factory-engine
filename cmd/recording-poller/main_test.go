@@ -1185,6 +1185,121 @@ func TestReviewFindingsStaleFailureErrorsAndStarvation(t *testing.T) {
 			t.Fatalf("expected exit 1 with PR 2 still dispatched, code=%d succeeded=%v stderr=%s", code, succeeded, stderr.String())
 		}
 	})
+
+	// P1/P2: Attempt 3 dispatches when created_at < prior comment run_started_at and run_started_at is decoded/skewed.
+	t.Run("attempt 3 dispatches after attempt 2 comment despite earlier created_at", func(t *testing.T) {
+		createdAt := time.Date(2026, 12, 1, 7, 35, 34, 0, time.UTC)
+		attempt2CommentAt := time.Date(2026, 12, 1, 8, 10, 1, 0, time.UTC)
+		attempt3RunStarted := time.Date(2026, 12, 1, 8, 14, 57, 0, time.UTC)
+
+		gh := newFakeGitHubServer(t, 42, "example-factory-publisher", 9001)
+		run3 := makeRun(repo, 10, 10, 1234, 46374905461, 3, "pull_request", "completed", "success", testHeadSHA1, wfPath, createdAt, 1001, 1)
+		run3.RunStartedAt = attempt3RunStarted
+
+		// Also verify PR 2 with same run_id=46374905462 and attempt=2 stays skipped even with 1s clock skew.
+		run2Same := makeRun(repo, 10, 10, 1234, 46374905462, 2, "pull_request", "completed", "success", testHeadSHA1, wfPath, createdAt, 1002, 2)
+		run2Same.RunStartedAt = attempt2CommentAt.Add(-time.Second)
+
+		gh.repos[repo] = &fakeRepoState{
+			pulls: []pullRequest{
+				makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA1, testMergeSHA),
+				makePR(repo, 10, 10, 1002, 2, "open", testHeadSHA1, testMergeSHA),
+			},
+			runs: map[int64][]workflowRun{
+				1234: {run3, run2Same},
+			},
+			blobs: map[string]string{
+				"main:" + wfPath:            testBlobSHA1,
+				testMergeSHA + ":" + wfPath: testBlobSHA1,
+			},
+			comments: map[int64][]issueComment{
+				1: {makeEvidenceComment(9001, 42, testHeadSHA1, 46374905461, 2, attempt2CommentAt, nil)},
+				2: {makeEvidenceComment(9001, 42, testHeadSHA1, 46374905462, 2, attempt2CommentAt, nil)},
+			},
+		}
+		policyFile := filepath.Join(t.TempDir(), "targets.json")
+		if err := os.WriteFile(policyFile, []byte(`{"example-org/repo":{"app_slug":"example-factory-publisher","workflow_id":1234,"artifact":"a-{attempt}","checkout":"head"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var dispatches [][]string
+		p := poller{
+			policyPath:  policyFile,
+			apiBase:     gh.srv.URL,
+			httpClient:  gh.srv.Client(),
+			appID:       42,
+			jobName:     "projects/example-project/locations/us-central1/jobs/factory-recording-publisher",
+			maxDispatch: 10,
+			now:         func() time.Time { return time.Unix(0, 0) },
+			mint:        func(context.Context, string, string) (string, error) { return "tok", nil },
+			runJob: func(_ context.Context, _ string, args []string) (string, error) {
+				dispatches = append(dispatches, args)
+				return "op-rerun3", nil
+			},
+		}
+		summary, err := p.poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := [][]string{{repo, "1", "46374905461", "3"}}
+		if summary.Dispatched != 1 || !reflect.DeepEqual(dispatches, want) {
+			t.Fatalf("expected attempt 3 dispatch %v, got summary=%+v dispatches=%v", want, summary, dispatches)
+		}
+
+		// Even when RunStartedAt is absent (falling back to earlier CreatedAt), same run_id attempt 3 must still advance.
+		run3.RunStartedAt = time.Time{}
+		gh.repos[repo].runs[1234][0] = run3
+		dispatches = nil
+		summary, err = p.poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary.Dispatched != 1 || !reflect.DeepEqual(dispatches, want) {
+			t.Fatalf("expected attempt 3 dispatch with CreatedAt fallback %v, got summary=%+v dispatches=%v", want, summary, dispatches)
+		}
+	})
+
+	// P3: Identity checks fail closed when workflow_id, base repo ID, head repository ID, PR ID, or linked PR ID is zero.
+	t.Run("zero identity fields fail closed", func(t *testing.T) {
+		pr := makePR(repo, 10, 10, 1001, 1, "open", testHeadSHA1, testMergeSHA)
+		noRepoID := pr
+		noRepoID.Base.Repo.ID = 0
+		if isEligiblePR(noRepoID, repo) {
+			t.Fatal("accepted PR with zero base repo ID")
+		}
+		noPRID := pr
+		noPRID.ID = 0
+		if isEligiblePR(noPRID, repo) {
+			t.Fatal("accepted PR with zero PR ID")
+		}
+		noFullName := pr
+		noFullName.Base.Repo.FullName = ""
+		if isEligiblePR(noFullName, repo) {
+			t.Fatal("accepted PR with empty base repo full name")
+		}
+
+		baseRun := makeRun(repo, 10, 10, 1234, 7001, 1, "pull_request", "completed", "success", testHeadSHA1, wfPath, now, 1001, 1)
+		zeroWF := baseRun
+		zeroWF.WorkflowID = 0
+		if _, ok := runMatchesPR(zeroWF, 1234, repo, pr); ok {
+			t.Fatal("matched run with zero workflow_id")
+		}
+		zeroHeadRepo := baseRun
+		zeroHeadRepo.HeadRepository.ID = 0
+		if _, ok := runMatchesPR(zeroHeadRepo, 1234, repo, pr); ok {
+			t.Fatal("matched run with zero head_repository.id")
+		}
+		zeroRepoName := baseRun
+		zeroRepoName.Repository.FullName = ""
+		if _, ok := runMatchesPR(zeroRepoName, 1234, repo, pr); ok {
+			t.Fatal("matched run with empty repository.full_name")
+		}
+		zeroLinkID := baseRun
+		zeroLinkID.PullRequests[0].ID = 0
+		if _, ok := runMatchesPR(zeroLinkID, 1234, repo, pr); ok {
+			t.Fatal("matched run with zero linked pull ID")
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

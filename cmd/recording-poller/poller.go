@@ -163,13 +163,13 @@ func filterAndSortPRs(prs []pullRequest, repoFull string) []pullRequest {
 }
 
 func isEligiblePR(pr pullRequest, repoFull string) bool {
-	if pr.State != "open" || pr.Number < 1 || !shaPattern.MatchString(pr.Head.SHA) {
+	if pr.State != "open" || pr.ID < 1 || pr.Number < 1 || !shaPattern.MatchString(pr.Head.SHA) {
 		return false
 	}
-	if pr.Base.Repo.FullName != "" && pr.Base.Repo.FullName != repoFull {
+	if pr.Base.Repo.FullName != repoFull || pr.Base.Repo.ID <= 0 {
 		return false
 	}
-	return pr.Base.Repo.ID == 0 || (pr.Head.Repo != nil && pr.Head.Repo.ID == pr.Base.Repo.ID)
+	return pr.Head.Repo != nil && pr.Head.Repo.ID == pr.Base.Repo.ID
 }
 
 func (p poller) maybeDispatchPR(ctx context.Context, gh *ghClient, owner, repo, repoFull string, t target, pr pullRequest, botID int64) (bool, error) {
@@ -205,9 +205,13 @@ func evaluatePRCandidate(ctx context.Context, gh *ghClient, owner, repo, repoFul
 	if err != nil || !ok {
 		return workflowRun{}, candidateObservation{}, false, false, err
 	}
+	startedAt := run.RunStartedAt
+	if startedAt.IsZero() {
+		startedAt = run.CreatedAt
+	}
 	cand := candidateObservation{
 		headSHA:      pr.Head.SHA,
-		runStartedAt: run.CreatedAt,
+		runStartedAt: startedAt,
 		runID:        run.ID,
 		runAttempt:   run.RunAttempt,
 		gateVersions: gates,
@@ -292,16 +296,10 @@ func isNewerRun(candidate, current workflowRun) bool {
 }
 
 func runMatchesPR(r workflowRun, workflowID int64, repoFull string, pr pullRequest) (linkedPull, bool) {
-	if r.Event != "pull_request" || r.HeadSHA != pr.Head.SHA {
+	if r.Event != "pull_request" || r.HeadSHA != pr.Head.SHA || r.WorkflowID != workflowID {
 		return linkedPull{}, false
 	}
-	if r.WorkflowID != 0 && r.WorkflowID != workflowID {
-		return linkedPull{}, false
-	}
-	if r.Repository.FullName != "" && r.Repository.FullName != repoFull {
-		return linkedPull{}, false
-	}
-	if pr.Base.Repo.ID != 0 && r.HeadRepository.ID != 0 && r.HeadRepository.ID != pr.Base.Repo.ID {
+	if r.Repository.FullName != repoFull || pr.Base.Repo.ID <= 0 || r.HeadRepository.ID != pr.Base.Repo.ID {
 		return linkedPull{}, false
 	}
 	return findLinkedPR(r.PullRequests, pr)
@@ -311,10 +309,7 @@ func findLinkedPR(links []linkedPull, pr pullRequest) (linkedPull, bool) {
 	var matched linkedPull
 	count := 0
 	for _, link := range links {
-		if link.Number != pr.Number {
-			continue
-		}
-		if pr.ID != 0 && link.ID != 0 && link.ID != pr.ID {
+		if link.Number != pr.Number || link.ID <= 0 || link.ID != pr.ID {
 			continue
 		}
 		matched = link
@@ -477,6 +472,16 @@ func parseMetaRunID(raw json.RawMessage) (int64, bool) {
 }
 
 func observationAdvances(cand candidateObservation, prior parsedMeta) bool {
+	if cand.runID == prior.runID {
+		if cand.runAttempt != prior.runAttempt {
+			return cand.runAttempt > prior.runAttempt
+		}
+		return gateVersionsAdvance(cand.gateVersions, prior.gateVersions)
+	}
+	return differentRunAdvances(cand, prior)
+}
+
+func differentRunAdvances(cand candidateObservation, prior parsedMeta) bool {
 	if !cand.runStartedAt.IsZero() && !prior.runStartedAt.IsZero() {
 		if !cand.runStartedAt.Equal(prior.runStartedAt) {
 			return cand.runStartedAt.After(prior.runStartedAt)
@@ -484,13 +489,7 @@ func observationAdvances(cand candidateObservation, prior parsedMeta) bool {
 	} else if cand.headSHA != prior.prHeadSHA {
 		return true
 	}
-	if cand.runID != prior.runID {
-		return cand.runID > prior.runID
-	}
-	if cand.runAttempt != prior.runAttempt {
-		return cand.runAttempt > prior.runAttempt
-	}
-	return gateVersionsAdvance(cand.gateVersions, prior.gateVersions)
+	return cand.runID > prior.runID
 }
 
 func gateVersionsAdvance(cand, prior map[string][2]int64) bool {
