@@ -84,7 +84,7 @@ repos:
         name: suppressions (allowlist only)
         entry: tools/hooks/run.sh gate suppressions
         language: system
-        files: '\.(go|proto|sh|bzl|bazel|ya?ml)$'
+        files: '\.(go|proto|sh|bzl|bazel|ya?ml|toml|shellcheckrc)$'
         require_serial: true
       - id: go-format
         name: go-format (gofmt)
@@ -93,11 +93,11 @@ repos:
         files: '\.go$'
         require_serial: true
       - id: complexity
-        name: complexity (cognitive <= 15)
+        name: complexity (cognitive <= 10)
         entry: tools/hooks/run.sh gate complexity
         language: system
         files: '\.go$'
-        pass_filenames: false
+        require_serial: true
 
       # ---- commit-msg ------------------------------------------------------
       - id: commit-message

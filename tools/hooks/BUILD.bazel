@@ -13,7 +13,11 @@ exports_files([
 sh_binary(
     name = "install",
     srcs = ["install.sh"],
-    data = ["@multitool//tools/prek"],
+    data = [
+        "//:buildifier",
+        "//tools/quality:check",
+        "@multitool//tools/prek",
+    ],
     env = {"PREK": "$(rootpath @multitool//tools/prek)"},
 )
 
@@ -26,7 +30,9 @@ sh_test(
     data = [
         "run.sh",
         "//:.pre-commit-config.yaml",
+        "//:.prek-version",
         "//:ci_workflow",
+        "//:multitool.lock.json",
         "//tools/quality:check.sh",
     ],
 )
