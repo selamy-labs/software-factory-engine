@@ -73,12 +73,3 @@ go_test(
         "@org_golang_google_protobuf//proto",
     ],
 )
-
-filegroup(
-    name = "sources",
-    srcs = glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//visibility:public"],
-)
