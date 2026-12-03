@@ -1,18 +1,16 @@
 # internal/fixture
 
-**Purpose.** The `model_route: none` path of T028: the deterministic
+**Purpose.** The `model_route: none` path: the deterministic
 fixture worker and the scripted critic (`critic_route: none`) that let the
-pilot run end to end without spending on a model
-(specs/002-single-worker-batch-pilot/contracts/review.md, *Critic route and
-budget*; contracts/job.md, *Launcher* step 5). Both run real `git` in the
+pilot run end to end without spending on a model. Both run real `git` in the
 launcher's clone with no user or system git configuration. The worker commits
 as the tenant's `commit_author` from the signed request (`WorkInput.AuthorName`
 and `AuthorEmail`); `Git` seeds `Software Factory <factory@example.invalid>`, which
 `Env` overrides.
 
 - **Worker** (`Work`): appends `- {item} attempt {epoch}` to
-  `specs/002-single-worker-batch-pilot/evidence/fixture.md` (created when
-  absent), stages that one path and commits
+  `EvidencePath` (`specs/002-single-worker-batch-pilot/evidence/fixture.md`,
+  created in the target clone when absent), stages that one path and commits
   `test(fixture): record attempt {epoch} of {item}` with the trailers
   `WorkInput.Trailers` exactly and in order (the request's
   `policy.commit_trailers`, rendered from the tenant policy; there is no

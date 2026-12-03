@@ -1,7 +1,7 @@
 # internal/review
 
-**Purpose.** The executable form of
-`specs/002-.../contracts/review.md` (FR-013 to FR-015, D12, D13):
+**Purpose.** Review manifest validation, finding triage, and receipt creation
+(FR-013 to FR-015, D12, D13):
 `ValidateManifest` runs the contract's *Manifest validation* checks in
 order and returns a typed rejection; `Fingerprint` is the controller's
 identity of a finding; `Triage` is the disposition table with its

@@ -13,10 +13,10 @@ Sync Impact Report
 
 ### I. Spec before implementation
 
-Every change starts as a specification under `specs/NNN-name/` written with
-Spec Kit, with a plan, acceptance tests and ordered tasks, before any code or
-infrastructure. List active specifications in `specs/README.md`. A specification
-records its operator decisions with the operator's verbatim words and the date.
+Every change starts from or updates a specification under `specs/NNN-name/`
+(such as `spec.md`, listed in `specs/README.md`) with clear acceptance
+criteria before any code or infrastructure change. A specification records its
+operator decisions with the operator's verbatim words and the date.
 
 ### II. Evidence before completion
 

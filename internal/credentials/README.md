@@ -1,7 +1,6 @@
 # internal/credentials
 
-**Purpose.** The per-attempt capability bundle of contracts/infrastructure.md
-*Credential handoff* and contracts/job.md *Rendering* (FR-007, FR-026).
+**Purpose.** The per-attempt capability bundle (FR-007, FR-026).
 `Prepare` writes the task inputs `task/spec.md`, `task/issue.md` and, for a
 review, `task/rubric.md` (from `Preparer.Task`: the baked rubric and the
 admitted copies in the state bucket, `items/{item}/spec.md` (`SpecObject`)
