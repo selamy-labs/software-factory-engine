@@ -54,31 +54,14 @@ func createRequestPayload(in any) (io.Reader, error) {
 	return bytes.NewReader(data), nil
 }
 
-func decodeResponseBody(resp *http.Response, out any) (int, error) {
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return resp.StatusCode, fmt.Errorf("%w: read body: %v", ErrRemote, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return resp.StatusCode, &APIError{Status: resp.StatusCode, Body: bounded(data)}
-	}
-	if out == nil || len(data) == 0 {
-		return resp.StatusCode, nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return resp.StatusCode, fmt.Errorf("%w: decode body: %v", ErrRemote, err)
-	}
-	return resp.StatusCode, nil
-}
-
-func call(ctx context.Context, client *http.Client, method, url, bearer string, in, out any) (int, error) {
+func doRequest(ctx context.Context, client *http.Client, method, url, bearer string, in any) (int, []byte, string, error) {
 	payload, err := createRequestPayload(in)
 	if err != nil {
-		return 0, err
+		return 0, nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, payload)
 	if err != nil {
-		return 0, fmt.Errorf("github: %w", err)
+		return 0, nil, "", fmt.Errorf("github: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -88,10 +71,28 @@ func call(ctx context.Context, client *http.Client, method, url, bearer string, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrRemote, err)
+		return 0, nil, "", fmt.Errorf("%w: %v", ErrRemote, err)
 	}
 	defer resp.Body.Close()
-	return decodeResponseBody(resp, out)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return resp.StatusCode, nil, "", fmt.Errorf("%w: read body: %v", ErrRemote, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return resp.StatusCode, nil, "", &APIError{Status: resp.StatusCode, Body: bounded(data)}
+	}
+	return resp.StatusCode, data, resp.Header.Get("Link"), nil
+}
+
+func call(ctx context.Context, client *http.Client, method, url, bearer string, in, out any) (int, error) {
+	status, data, _, err := doRequest(ctx, client, method, url, bearer, in)
+	if err != nil || out == nil || len(data) == 0 {
+		return status, err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return status, fmt.Errorf("%w: decode body: %v", ErrRemote, err)
+	}
+	return status, nil
 }
 
 // bounded trims an error body to maxErrorBody.
@@ -103,8 +104,8 @@ func bounded(data []byte) string {
 	return body
 }
 
-// isStatus reports whether err is an *APIError with the status.
-func isStatus(err error, status int) bool {
+// IsStatus reports whether err is an *APIError with the status.
+func IsStatus(err error, status int) bool {
 	var ae *APIError
 	return errors.As(err, &ae) && ae.Status == status
 }
@@ -135,7 +136,7 @@ func (c *Client) apiBase() string {
 	if c.APIBase == "" {
 		return DefaultAPIBase
 	}
-	return c.APIBase
+	return strings.TrimRight(c.APIBase, "/")
 }
 
 func (c *Client) gitBase() string {
@@ -152,8 +153,12 @@ func (c *Client) http() *http.Client {
 	return c.HTTP
 }
 
+func repoAPIPath(owner, repo, path string) string {
+	return fmt.Sprintf("/repos/%s/%s%s", url.PathEscape(owner), url.PathEscape(repo), path)
+}
+
 func (c *Client) repoURL(owner, repo, path string) string {
-	return fmt.Sprintf("%s/repos/%s/%s%s", c.apiBase(), url.PathEscape(owner), url.PathEscape(repo), path)
+	return c.apiBase() + repoAPIPath(owner, repo, path)
 }
 
 // token returns an installation token for the repository.
@@ -165,14 +170,23 @@ func (c *Client) token(ctx context.Context, owner, repo string) (string, error) 
 	return c.App.installationToken(ctx, id)
 }
 
+// GetJSON makes an authenticated GET to path (starting with "/") with a
+// caller-supplied bearer token and decodes the JSON response into out.
+func (c *Client) GetJSON(ctx context.Context, token, path string, out any) error {
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%w: invalid GitHub API path %q", ErrRemote, path)
+	}
+	_, err := call(ctx, c.http(), http.MethodGet, c.apiBase()+path, token, nil, out)
+	return err
+}
+
 // get makes an authenticated GET.
 func (c *Client) get(ctx context.Context, owner, repo, path string, out any) error {
 	token, err := c.token(ctx, owner, repo)
 	if err != nil {
 		return err
 	}
-	_, err = call(ctx, c.http(), http.MethodGet, c.repoURL(owner, repo, path), token, nil, out)
-	return err
+	return c.GetJSON(ctx, token, repoAPIPath(owner, repo, path), out)
 }
 
 // write makes an authenticated POST, PATCH, PUT or DELETE.
@@ -185,29 +199,9 @@ func (c *Client) write(ctx context.Context, method, owner, repo, path string, in
 	return err
 }
 
-var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+const maxPaginationPages = 100
 
-func fetchSinglePage(ctx context.Context, hc *http.Client, pageURL, token string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("github: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrRemote, err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: read body: %v", ErrRemote, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, "", &APIError{Status: resp.StatusCode, Body: bounded(data)}
-	}
-	return data, resp.Header.Get("Link"), nil
-}
+var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
 func (c *Client) parseNextURL(linkHeader string) (string, error) {
 	m := nextLink.FindStringSubmatch(linkHeader)
@@ -220,15 +214,15 @@ func (c *Client) parseNextURL(linkHeader string) (string, error) {
 	return m[1], nil
 }
 
-// getPages follows `Link: rel="next"` and calls each for every page.
-func (c *Client) getPages(ctx context.Context, owner, repo, path string, each func(page []byte) error) error {
-	token, err := c.token(ctx, owner, repo)
-	if err != nil {
-		return err
+// GetPages follows `Link: rel="next"` starting from path (with a leading "/")
+// using a caller-supplied bearer token and calls each for every page.
+func (c *Client) GetPages(ctx context.Context, token, path string, each func(page []byte) error) error {
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%w: invalid GitHub API path %q", ErrRemote, path)
 	}
-	next := c.repoURL(owner, repo, path)
-	for next != "" {
-		data, link, err := fetchSinglePage(ctx, c.http(), next, token)
+	next := c.apiBase() + path
+	for page := 0; page < maxPaginationPages && next != ""; page++ {
+		_, data, link, err := doRequest(ctx, c.http(), http.MethodGet, next, token, nil)
 		if err != nil {
 			return err
 		}
@@ -240,7 +234,19 @@ func (c *Client) getPages(ctx context.Context, owner, repo, path string, each fu
 			return err
 		}
 	}
+	if next != "" {
+		return fmt.Errorf("%w: pagination exceeded %d pages", ErrRemote, maxPaginationPages)
+	}
 	return nil
+}
+
+// getPages follows `Link: rel="next"` and calls each for every page.
+func (c *Client) getPages(ctx context.Context, owner, repo, path string, each func(page []byte) error) error {
+	token, err := c.token(ctx, owner, repo)
+	if err != nil {
+		return err
+	}
+	return c.GetPages(ctx, token, repoAPIPath(owner, repo, path), each)
 }
 
 // underAPIBase reports whether link is on the API base's scheme and host
@@ -278,7 +284,7 @@ func (c *Client) InstallationForRepository(ctx context.Context, owner, repo stri
 		ID int64 `json:"id"`
 	}
 	_, err = call(ctx, c.http(), http.MethodGet, c.repoURL(owner, repo, "/installation"), jwt, nil, &body)
-	if isStatus(err, http.StatusNotFound) {
+	if IsStatus(err, http.StatusNotFound) {
 		return 0, ErrNotInstalled
 	}
 	if err != nil {
@@ -308,7 +314,7 @@ type restIssue struct {
 func (c *Client) Issue(ctx context.Context, owner, repo string, number int64) (Issue, error) {
 	var body restIssue
 	err := c.get(ctx, owner, repo, fmt.Sprintf("/issues/%d", number), &body)
-	if isStatus(err, http.StatusNotFound) {
+	if IsStatus(err, http.StatusNotFound) {
 		return Issue{}, ErrIssueNotFound
 	}
 	if err != nil {
@@ -333,7 +339,7 @@ func (c *Client) DefaultBranchHead(ctx context.Context, owner, repo string) (str
 		DefaultBranch string `json:"default_branch"`
 	}
 	err := c.get(ctx, owner, repo, "", &body)
-	if isStatus(err, http.StatusNotFound) {
+	if IsStatus(err, http.StatusNotFound) {
 		return "", ErrRepositoryNotFound
 	}
 	if err != nil {
@@ -355,8 +361,8 @@ func (c *Client) BranchHead(ctx context.Context, owner, repo, branch string) (st
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	err := c.get(ctx, owner, repo, "/git/ref/heads/"+escapePath(branch), &body)
-	if isStatus(err, http.StatusNotFound) {
+	err := c.get(ctx, owner, repo, "/git/ref/heads/"+EscapePath(branch), &body)
+	if IsStatus(err, http.StatusNotFound) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -365,8 +371,8 @@ func (c *Client) BranchHead(ctx context.Context, owner, repo, branch string) (st
 	return body.Object.SHA, true, nil
 }
 
-// escapePath escapes each segment of a `/`-separated path.
-func escapePath(p string) string {
+// EscapePath escapes each segment of a `/`-separated path.
+func EscapePath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, s := range parts {
 		parts[i] = url.PathEscape(s)
@@ -381,7 +387,7 @@ func (c *Client) Tree(ctx context.Context, owner, repo, sha string) ([]TreeEntry
 		Tree      []TreeEntry `json:"tree"`
 	}
 	err := c.get(ctx, owner, repo, "/git/trees/"+url.PathEscape(sha)+"?recursive=1", &body)
-	if isStatus(err, http.StatusNotFound) || isStatus(err, http.StatusUnprocessableEntity) {
+	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusUnprocessableEntity) {
 		return nil, fmt.Errorf("%w: %s", ErrObjectNotFound, sha)
 	}
 	if err != nil {
@@ -433,7 +439,7 @@ type restPull struct {
 func (c *Client) pull(ctx context.Context, owner, repo string, number int64) (restPull, error) {
 	var body restPull
 	err := c.get(ctx, owner, repo, fmt.Sprintf("/pulls/%d", number), &body)
-	if isStatus(err, http.StatusNotFound) {
+	if IsStatus(err, http.StatusNotFound) {
 		return restPull{}, fmt.Errorf("%w: #%d", ErrPullRequestNotFound, number)
 	}
 	return body, err
@@ -474,7 +480,7 @@ func (c *Client) SetReady(ctx context.Context, owner, repo string, number int64,
 		return c.write(ctx, http.MethodPost, owner, repo, fmt.Sprintf("/issues/%d/labels", number), map[string]any{"labels": []string{ReadyLabel}}, nil)
 	}
 	err = c.write(ctx, http.MethodDelete, owner, repo, fmt.Sprintf("/issues/%d/labels/%s", number, ReadyLabel), nil, nil)
-	if isStatus(err, http.StatusNotFound) {
+	if IsStatus(err, http.StatusNotFound) {
 		return nil
 	}
 	return err
@@ -683,15 +689,15 @@ func (c *Client) SquashMerge(ctx context.Context, owner, repo string, number int
 	}
 	err := c.write(ctx, http.MethodPut, owner, repo, fmt.Sprintf("/pulls/%d/merge", number), in, &out)
 	switch {
-	case isStatus(err, http.StatusConflict):
+	case IsStatus(err, http.StatusConflict):
 		p, readErr := c.pull(ctx, owner, repo, number)
 		if readErr != nil {
 			return "", readErr
 		}
 		return "", &BranchMovedError{Branch: fmt.Sprintf("#%d", number), Expected: expectedHead, Observed: p.Head.SHA}
-	case isStatus(err, http.StatusMethodNotAllowed), isStatus(err, http.StatusForbidden):
+	case IsStatus(err, http.StatusMethodNotAllowed), IsStatus(err, http.StatusForbidden):
 		return "", fmt.Errorf("%w: merge #%d: %v", ErrForbidden, number, err)
-	case isStatus(err, http.StatusNotFound):
+	case IsStatus(err, http.StatusNotFound):
 		return "", fmt.Errorf("%w: #%d", ErrPullRequestNotFound, number)
 	case err != nil:
 		return "", err
@@ -725,7 +731,7 @@ func (c *Client) CheckAncestry(ctx context.Context, repo, ancestor, descendant s
 		BehindBy int    `json:"behind_by"`
 	}
 	if err := c.get(ctx, owner, repoName, path, &body); err != nil {
-		if isStatus(err, http.StatusNotFound) {
+		if IsStatus(err, http.StatusNotFound) {
 			return false, fmt.Errorf("%w: compare %s...%s", ErrObjectNotFound, ancestor, descendant)
 		}
 		return false, err
@@ -738,7 +744,7 @@ func (c *Client) CheckAncestry(ctx context.Context, repo, ancestor, descendant s
 
 // getFileContent retrieves the raw content of path at ref from GitHub.
 func (c *Client) getFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error) {
-	apiPath := "/contents/" + escapePath(path) + "?ref=" + url.QueryEscape(ref)
+	apiPath := "/contents/" + EscapePath(path) + "?ref=" + url.QueryEscape(ref)
 	var body struct {
 		Type     string `json:"type"`
 		Encoding string `json:"encoding"`
@@ -746,7 +752,7 @@ func (c *Client) getFileContent(ctx context.Context, owner, repo, path, ref stri
 	}
 	err := c.get(ctx, owner, repo, apiPath, &body)
 	if err != nil {
-		if isStatus(err, http.StatusNotFound) {
+		if IsStatus(err, http.StatusNotFound) {
 			return nil, fmt.Errorf("%w: %s@%s", ErrObjectNotFound, path, ref)
 		}
 		return nil, err

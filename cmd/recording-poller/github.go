@@ -5,140 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"regexp"
-	"strings"
 	"time"
+
+	"github.com/selamy-labs/software-factory-engine/internal/github"
 )
-
-const (
-	maxGitHubPages    = 100
-	maxGitHubBodySize = 8 << 20
-	maxErrorBodySize  = 512
-)
-
-var errNotFound = errors.New("github resource not found")
-
-var nextLinkPattern = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
 type ghClient struct {
-	apiBase string
-	http    *http.Client
-	token   string
+	rest  *github.Client
+	token string
 }
 
 func newGHClient(apiBase string, httpClient *http.Client, token string) *ghClient {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
 	return &ghClient{
-		apiBase: strings.TrimRight(apiBase, "/"),
-		http:    httpClient,
-		token:   token,
+		rest:  &github.Client{HTTP: httpClient, APIBase: apiBase},
+		token: token,
 	}
-}
-
-func (c *ghClient) fetchURL(ctx context.Context, targetURL string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("github request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "factory-recording-poller")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("github request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubBodySize))
-	if err != nil {
-		return nil, "", fmt.Errorf("github read failed: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		snippet := strings.TrimSpace(string(data))
-		if len(snippet) > maxErrorBodySize {
-			snippet = snippet[:maxErrorBodySize]
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, "", fmt.Errorf("%w: github HTTP 404: %s", errNotFound, snippet)
-		}
-		return nil, "", fmt.Errorf("github HTTP %d: %s", resp.StatusCode, snippet)
-	}
-	return data, resp.Header.Get("Link"), nil
-}
-
-func (c *ghClient) getJSON(ctx context.Context, path string, out any) error {
-	if !strings.HasPrefix(path, "/") {
-		return errors.New("invalid GitHub API path")
-	}
-	data, _, err := c.fetchURL(ctx, c.apiBase+path)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("decode GitHub response: %w", err)
-	}
-	return nil
-}
-
-func (c *ghClient) underAPIBase(link string) bool {
-	base, err := url.Parse(c.apiBase)
-	if err != nil {
-		return false
-	}
-	u, err := url.Parse(link)
-	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) {
-		return false
-	}
-	prefix := strings.TrimSuffix(base.EscapedPath(), "/") + "/"
-	return strings.HasPrefix(u.EscapedPath(), prefix)
-}
-
-func (c *ghClient) nextPageURL(linkHeader string) (string, error) {
-	m := nextLinkPattern.FindStringSubmatch(linkHeader)
-	if m == nil {
-		return "", nil
-	}
-	if !c.underAPIBase(m[1]) {
-		return "", errors.New("github pagination escaped API base")
-	}
-	return m[1], nil
-}
-
-func (c *ghClient) getPages(ctx context.Context, path string, each func([]byte) error) error {
-	if !strings.HasPrefix(path, "/") {
-		return errors.New("invalid GitHub API path")
-	}
-	next := c.apiBase + path
-	for page := 0; page < maxGitHubPages && next != ""; page++ {
-		data, link, err := c.fetchURL(ctx, next)
-		if err != nil {
-			return err
-		}
-		if err := each(data); err != nil {
-			return err
-		}
-		next, err = c.nextPageURL(link)
-		if err != nil {
-			return err
-		}
-	}
-	if next != "" {
-		return errors.New("github pagination exceeded page cap")
-	}
-	return nil
-}
-
-func escapePath(p string) string {
-	parts := strings.Split(p, "/")
-	for i, s := range parts {
-		parts[i] = url.PathEscape(s)
-	}
-	return strings.Join(parts, "/")
 }
 
 type pullRequest struct {
@@ -217,7 +100,7 @@ func (c *ghClient) verifyBotUserID(ctx context.Context, appSlug string, appID in
 		ID   int64  `json:"id"`
 		Slug string `json:"slug"`
 	}
-	if err := c.getJSON(ctx, "/apps/"+url.PathEscape(appSlug), &app); err != nil {
+	if err := c.rest.GetJSON(ctx, c.token, "/apps/"+url.PathEscape(appSlug), &app); err != nil {
 		return 0, err
 	}
 	if app.ID != appID || app.Slug != appSlug {
@@ -228,7 +111,7 @@ func (c *ghClient) verifyBotUserID(ctx context.Context, appSlug string, appID in
 		Type  string `json:"type"`
 		Login string `json:"login"`
 	}
-	if err := c.getJSON(ctx, "/users/"+url.PathEscape(appSlug+"[bot]"), &bot); err != nil {
+	if err := c.rest.GetJSON(ctx, c.token, "/users/"+url.PathEscape(appSlug+"[bot]"), &bot); err != nil {
 		return 0, err
 	}
 	if bot.Type != "Bot" || bot.Login != appSlug+"[bot]" || bot.ID <= 0 {
@@ -240,7 +123,7 @@ func (c *ghClient) verifyBotUserID(ctx context.Context, appSlug string, appID in
 func (c *ghClient) openPullRequests(ctx context.Context, owner, repo string) ([]pullRequest, error) {
 	path := fmt.Sprintf("/repos/%s/%s/pulls?state=open&per_page=100", url.PathEscape(owner), url.PathEscape(repo))
 	var out []pullRequest
-	err := c.getPages(ctx, path, func(page []byte) error {
+	err := c.rest.GetPages(ctx, c.token, path, func(page []byte) error {
 		var rows []pullRequest
 		if err := json.Unmarshal(page, &rows); err != nil {
 			return fmt.Errorf("decode pull requests: %w", err)
@@ -255,7 +138,7 @@ func (c *ghClient) workflowRuns(ctx context.Context, owner, repo string, workflo
 	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/%d/runs?event=pull_request&head_sha=%s&per_page=100",
 		url.PathEscape(owner), url.PathEscape(repo), workflowID, url.QueryEscape(headSHA))
 	var out []workflowRun
-	err := c.getPages(ctx, path, func(page []byte) error {
+	err := c.rest.GetPages(ctx, c.token, path, func(page []byte) error {
 		var body struct {
 			WorkflowRuns []workflowRun `json:"workflow_runs"`
 		}
@@ -270,13 +153,13 @@ func (c *ghClient) workflowRuns(ctx context.Context, owner, repo string, workflo
 
 func (c *ghClient) workflowBlobSHA(ctx context.Context, owner, repo, filePath, ref string) (string, error) {
 	apiPath := fmt.Sprintf("/repos/%s/%s/contents/%s?ref=%s",
-		url.PathEscape(owner), url.PathEscape(repo), escapePath(filePath), url.QueryEscape(ref))
+		url.PathEscape(owner), url.PathEscape(repo), github.EscapePath(filePath), url.QueryEscape(ref))
 	var blob struct {
 		Type string `json:"type"`
 		Path string `json:"path"`
 		SHA  string `json:"sha"`
 	}
-	if err := c.getJSON(ctx, apiPath, &blob); err != nil {
+	if err := c.rest.GetJSON(ctx, c.token, apiPath, &blob); err != nil {
 		return "", err
 	}
 	if blob.Type != "file" || blob.Path != filePath || !shaPattern.MatchString(blob.SHA) {
@@ -289,7 +172,7 @@ func (c *ghClient) issueComments(ctx context.Context, owner, repo string, prNumb
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100",
 		url.PathEscape(owner), url.PathEscape(repo), prNumber)
 	var out []issueComment
-	err := c.getPages(ctx, path, func(page []byte) error {
+	err := c.rest.GetPages(ctx, c.token, path, func(page []byte) error {
 		var rows []issueComment
 		if err := json.Unmarshal(page, &rows); err != nil {
 			return fmt.Errorf("decode PR comments: %w", err)
@@ -315,8 +198,8 @@ func (c *ghClient) recordingRefCommit(ctx context.Context, owner, repo string, p
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := c.getJSON(ctx, refPath, &ref); err != nil {
-		if errors.Is(err, errNotFound) {
+	if err := c.rest.GetJSON(ctx, c.token, refPath, &ref); err != nil {
+		if github.IsStatus(err, http.StatusNotFound) {
 			return gitCommitInfo{}, false, nil
 		}
 		return gitCommitInfo{}, false, err
@@ -327,7 +210,7 @@ func (c *ghClient) recordingRefCommit(ctx context.Context, owner, repo string, p
 	commitPath := fmt.Sprintf("/repos/%s/%s/git/commits/%s",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref.Object.SHA))
 	var commit gitCommitInfo
-	if err := c.getJSON(ctx, commitPath, &commit); err != nil {
+	if err := c.rest.GetJSON(ctx, c.token, commitPath, &commit); err != nil {
 		return gitCommitInfo{}, false, err
 	}
 	return commit, true, nil

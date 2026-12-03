@@ -944,3 +944,65 @@ func TestClient_GetConfigHash(t *testing.T) {
 		t.Fatal("GetConfigHash multiple configs want error, got nil")
 	}
 }
+
+func TestTokenScopedHelpersAndPaginationLimits(t *testing.T) {
+	if got := github.EscapePath("a/b c/d"); got != "a/b%20c/d" {
+		t.Fatalf("EscapePath = %q, want %q", got, "a/b%20c/d")
+	}
+	if !github.IsStatus(&github.APIError{Status: http.StatusNotFound}, http.StatusNotFound) ||
+		github.IsStatus(&github.APIError{Status: http.StatusInternalServerError}, http.StatusNotFound) ||
+		github.IsStatus(errors.New("plain"), http.StatusNotFound) {
+		t.Fatal("IsStatus mismatch")
+	}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/apps/test":
+			_ = json.NewEncoder(w).Encode(map[string]any{"slug": "test"})
+		case "/loop":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/loop?next=1>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte("[]"))
+		case "/badlink":
+			w.Header().Set("Link", `<://bad>; rel="next"`)
+			_, _ = w.Write([]byte("[]"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := &github.Client{APIBase: srv.URL + "/"}
+	ctx := context.Background()
+	if err := c.GetJSON(ctx, "tok", "no-slash", nil); !errors.Is(err, github.ErrRemote) {
+		t.Fatalf("GetJSON invalid path: %v", err)
+	}
+	if err := c.GetPages(ctx, "tok", "no-slash", nil); !errors.Is(err, github.ErrRemote) {
+		t.Fatalf("GetPages invalid path: %v", err)
+	}
+	var out struct {
+		Slug string `json:"slug"`
+	}
+	if err := c.GetJSON(ctx, "tok", "/apps/test", &out); err != nil || out.Slug != "test" {
+		t.Fatalf("GetJSON = %+v, %v", out, err)
+	}
+	if err := c.GetJSON(ctx, "tok", "/missing", &out); !github.IsStatus(err, http.StatusNotFound) {
+		t.Fatalf("expected 404 APIError, got %v", err)
+	}
+	pages := 0
+	err := c.GetPages(ctx, "tok", "/loop", func([]byte) error { pages++; return nil })
+	if !errors.Is(err, github.ErrRemote) || pages != 100 {
+		t.Fatalf("GetPages cap: pages=%d err=%v", pages, err)
+	}
+	if err := c.GetPages(ctx, "tok", "/badlink", func([]byte) error { return nil }); !errors.Is(err, github.ErrRemote) {
+		t.Fatalf("GetPages bad link: %v", err)
+	}
+	stopErr := errors.New("stop")
+	if err := c.GetPages(ctx, "tok", "/loop", func([]byte) error { return stopErr }); !errors.Is(err, stopErr) {
+		t.Fatalf("GetPages callback error: %v", err)
+	}
+}
