@@ -7,6 +7,7 @@ exports_files([
     "feature_map.py",
     "gaps.py",
     "hosted.py",
+    "public_fixture.py",
     "verify.py",
 ])
 
@@ -41,6 +42,17 @@ sh_test(
         "hosted.py",
         "test_hosted.py",
         "verify.py",
+        "//:ci_workflow",
+    ],
+)
+
+sh_test(
+    name = "public_fixture_test",
+    size = "small",
+    srcs = ["public_fixture_test.sh"],
+    data = [
+        "public_fixture.py",
+        "test_public_fixture.py",
     ],
 )
 

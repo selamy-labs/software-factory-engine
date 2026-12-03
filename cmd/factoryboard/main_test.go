@@ -293,6 +293,14 @@ func TestCommandFlagsAndBootstrapFailures(t *testing.T) {
 	if realMain(context.Background(), []string{"--config", "/missing/board.json"}, io.Discard) != 1 {
 		t.Fatal("missing configuration accepted")
 	}
+	var stderr bytes.Buffer
+	if realMain(context.Background(), nil, &stderr) != 1 {
+		t.Fatal("empty configuration accepted")
+	}
+	msg := stderr.String()
+	if !strings.Contains(msg, "--config") || !strings.Contains(msg, "//bff/testfixture") || strings.Contains(msg, "token") {
+		t.Fatalf("missing actionable guidance in stderr: %q", msg)
+	}
 }
 
 func TestAdapterRejectsFailedInvalidAndMutationResponses(t *testing.T) {

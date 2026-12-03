@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -34,10 +35,25 @@ var hostedScenes = map[string]sceneSpec{
 	"film-control-malformed":     {control: "malformed"},
 }
 
+func validSceneNames() []string {
+	names := make([]string, 0, len(hostedScenes))
+	for name := range hostedScenes {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 func sceneSpecFor(scene string) (sceneSpec, error) {
 	spec, ok := hostedScenes[scene]
 	if !ok {
-		return sceneSpec{}, fmt.Errorf("testfixture: unknown scene %q", scene)
+		return sceneSpec{}, fmt.Errorf(
+			"testfixture: unknown scene %q (omit --scene for the default fixture, or choose one of: %s)",
+			scene,
+			strings.Join(validSceneNames(), ", "),
+		)
 	}
 	return spec, nil
 }

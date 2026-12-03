@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -125,15 +126,47 @@ class HostedVerificationTests(unittest.TestCase):
     def test_verifies_all_15_hosted_scenarios_and_renders_manifest(self):
         archive = self._build_archive()
         dest = self.root / "hosted-out"
+        pub_path = self.root / "public-fixture-result.json"
+        pub_path.write_text(json.dumps({
+            "commit": "5b2bf197",
+            "default_run": {
+                "index_status": 200,
+                "unauth_status": 401,
+                "auth_status": 200,
+                "mode": "PAUSED",
+                "columns": ["Up next", "Building", "Review / CI", "Done today"],
+            },
+            "instrumented_owner_run": {
+                "wire_receipt": {
+                    "seq": 1,
+                    "request_id": "bff-2",
+                    "outcome": "accepted",
+                    "grpc_code": "OK",
+                },
+            },
+            "missing_config_check": {
+                "exit_code": 1,
+                "stderr": "factoryboard: --config /absolute/path/to/board.json is required",
+            },
+        }), encoding="utf-8")
         manifest = hosted_mod.verify_hosted_archive(
             archive, dest, str(self.decoder), str(self.media), "5b2bf197",
-            run_url="https://example.invalid/runs/1", mp4_encoder=str(self.decoder),
+            run_url="https://github.com/selamy-labs/software-factory-engine/actions/runs/1",
+            mp4_encoder=str(self.decoder),
+            public_fixture_result=pub_path,
         )
         self.assertEqual(len(manifest["recordings"]), len(hosted_mod.HOSTED_SCENARIOS))
         self.assertTrue((dest / "hosted-manifest.json").is_file())
+        self.assertEqual(
+            manifest["commit_url"],
+            "https://github.com/selamy-labs/software-factory-engine/commit/5b2bf197",
+        )
         comment = (dest / "hosted-evidence-comment.md").read_text(encoding="utf-8")
         self.assertIn("Hosted Operating Board Proof", comment)
+        self.assertIn("[`5b2bf197`](https://github.com/selamy-labs/software-factory-engine/commit/5b2bf197)", comment)
         self.assertIn("hosted-11-connection-recovery.mp4", comment)
+        self.assertIn("Clean-Checkout Public Fixture Result", comment)
+        self.assertIn("bff-2", comment)
 
     def test_fails_closed_on_missing_scenario_or_leaked_denied_owner_call(self):
         missing = self._build_archive(skip_id="hosted-15-control-missing-malformed")
@@ -143,6 +176,70 @@ class HostedVerificationTests(unittest.TestCase):
         leaked = self._build_archive(corrupt_receipt_id="hosted-04-invalid-session")
         with self.assertRaises(ValueError):
             hosted_mod.verify_hosted_archive(leaked, self.root / "bad2", str(self.decoder), str(self.media), "5b2bf197")
+
+    def _extract_ci_summary_script(self) -> str:
+        ci_path = HERE.parent.parent / ".github" / "workflows" / "ci.yml"
+        lines = ci_path.read_text(encoding="utf-8").splitlines()
+        marker = "- name: Link recordings in the run summary"
+        start = next((i for i, line in enumerate(lines) if marker in line), -1)
+        self.assertGreaterEqual(start, 0, f"missing step {marker!r} in {ci_path}")
+        run_idx = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == "run: |"), -1)
+        self.assertGreater(run_idx, start, "missing run: | block for summary step")
+        indent = len(lines[run_idx + 1]) - len(lines[run_idx + 1].lstrip(" "))
+        script_lines = []
+        for line in lines[run_idx + 1:]:
+            if line and not line.startswith(" " * indent):
+                break
+            script_lines.append(line[indent:] if len(line) >= indent else "")
+        script = "\n".join(script_lines)
+        self.assertTrue(script.strip())
+        return script
+
+    def _run_ci_summary_step(self, github_sha: str, pr_head_sha: str) -> str:
+        demo_out = self.root / f"demo-{github_sha}-{pr_head_sha or 'none'}"
+        (demo_out / "film-scenes").mkdir(parents=True, exist_ok=True)
+        (demo_out / "hosted").mkdir(parents=True, exist_ok=True)
+        (demo_out / "demo-evidence-comment.md").write_text("demo-evidence\n", encoding="utf-8")
+        (demo_out / "feature-scene-map.md").write_text("feature-map\n", encoding="utf-8")
+        (demo_out / "film-scenes" / "demo-evidence-comment.md").write_text("film-evidence\n", encoding="utf-8")
+        (demo_out / "hosted" / "hosted-evidence-comment.md").write_text("hosted-evidence\n", encoding="utf-8")
+        summary_file = demo_out / "step-summary.md"
+        repo = "selamy-labs/software-factory-engine"
+        server = "https://github.com"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "RECORDINGS": f"{server}/{repo}/actions/runs/99",
+            "DEMO_OUTPUT": str(demo_out),
+            "CI_REVISION_URL": f"{server}/{repo}/commit/{github_sha}",
+            "PR_HEAD_SHA": pr_head_sha,
+            "GITHUB_SHA": github_sha,
+            "GITHUB_SERVER_URL": server,
+            "GITHUB_REPOSITORY": repo,
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+        }
+        subprocess.run(["bash", "-euo", "pipefail", "-c", self._extract_ci_summary_script()], env=env, check=True)
+        return summary_file.read_text(encoding="utf-8")
+
+    def test_ci_run_summary_distinguishes_merge_commit_from_pr_head(self):
+        pr_summary = self._run_ci_summary_step("merge1111", "head2222")
+        self.assertNotIn("Tested PR head", pr_summary)
+        self.assertIn("[Tested merge commit](https://github.com/selamy-labs/software-factory-engine/commit/merge1111)", pr_summary)
+        self.assertIn(
+            "Triggering PR head (tested via merge commit `merge1111`, not standalone): [`head2222`](https://github.com/selamy-labs/software-factory-engine/commit/head2222)",
+            pr_summary,
+        )
+        self.assertIn("hosted-evidence", pr_summary)
+
+        push_summary = self._run_ci_summary_step("main3333", "")
+        self.assertIn("[Tested revision](https://github.com/selamy-labs/software-factory-engine/commit/main3333)", push_summary)
+        self.assertNotIn("Tested merge commit", push_summary)
+        self.assertNotIn("Triggering PR head", push_summary)
+        self.assertNotIn("Tested PR head", push_summary)
+
+        exact_head_summary = self._run_ci_summary_step("head2222", "head2222")
+        self.assertIn("[Tested revision](https://github.com/selamy-labs/software-factory-engine/commit/head2222)", exact_head_summary)
+        self.assertNotIn("Tested merge commit", exact_head_summary)
+        self.assertNotIn("Triggering PR head", exact_head_summary)
 
 
 if __name__ == "__main__":

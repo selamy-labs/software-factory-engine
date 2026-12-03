@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
@@ -378,8 +379,8 @@ func realMain(ctx context.Context, args []string, readiness, stderr io.Writer) i
 	defer cancel()
 	flags := flag.NewFlagSet("testfixture", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	assets := flags.String("assets", "", "built static assets")
-	scene := flags.String("scene", "", "optional synthetic film scene profile")
+	assets := flags.String("assets", "", "optional built static assets directory (default: embedded board bundle)")
+	scene := flags.String("scene", "", "optional synthetic film scene profile (default: paused fixture)")
 	listen := flags.String("listen", "127.0.0.1:0", "literal loopback address for testfixture")
 	stateDir := flags.String("state-dir", "", "optional persistent state directory for restart recovery")
 	receiptLog := flags.String("receipt-log", "", "optional JSONL path for wire receipts")
@@ -415,8 +416,27 @@ func validateLoopbackListen(addr string) error {
 	return nil
 }
 
+func resolveAssets(path string) (fs.FS, error) {
+	if path == "" {
+		return embeddedAssets()
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("testfixture: --assets directory %q unavailable (omit --assets to use the embedded fixture assets)", path)
+	}
+	indexInfo, err := os.Stat(filepath.Join(path, "index.html"))
+	if err != nil || indexInfo.IsDir() {
+		return nil, fmt.Errorf("testfixture: --assets directory %q missing index.html (omit --assets to use the embedded fixture assets)", path)
+	}
+	return os.DirFS(path), nil
+}
+
 func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Writer) error {
 	if err := validateLoopbackListen(opts.listen); err != nil {
+		return err
+	}
+	assetsFS, err := resolveAssets(opts.assets)
+	if err != nil {
 		return err
 	}
 	setupCtx, cancelSetup := context.WithTimeout(context.Background(), 5*time.Second)
@@ -444,7 +464,7 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 	}
 	defer listener.Close()
 	fixtureOK(json.NewEncoder(readiness).Encode(map[string]string{"origin": "http://" + listener.Addr().String(), "token": token}))
-	return bff.ServeWithClient(ctx, listener, factoryv1.NewBoardServiceClient(conn), service.AuthorizeOperator, os.DirFS(opts.assets))
+	return bff.ServeWithClient(ctx, listener, factoryv1.NewBoardServiceClient(conn), service.AuthorizeOperator, assetsFS)
 }
 
 // Fixture construction is fail-fast: setup failures must terminate the test

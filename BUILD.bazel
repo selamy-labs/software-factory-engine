@@ -34,7 +34,10 @@ filegroup(
 filegroup(
     name = "ci_workflow",
     srcs = [".github/workflows/ci.yml"],
-    visibility = ["//tools/hooks:__pkg__"],
+    visibility = [
+        "//tools/demo-recording:__pkg__",
+        "//tools/hooks:__pkg__",
+    ],
 )
 
 # `bazel run //:buildifier` formats Starlark; `bazel test //:buildifier_test`

@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -333,5 +337,116 @@ func TestHostedScenesWireReceiptsOutageAndRestartPersistence(t *testing.T) {
 	)
 	if err != nil || r2.GetView().GetMode() != "PAUSED" {
 		t.Fatalf("restarted mode=%q err=%v (expected persisted PAUSED)", r2.GetView().GetMode(), err)
+	}
+}
+
+func TestDefaultFixtureServesEmbeddedAssetsAndActionableErrors(t *testing.T) {
+	// Missing optional flags must start cleanly with embedded assets and documented defaults.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	var stderr bytes.Buffer
+	exitCh := make(chan int, 1)
+	go func() {
+		exitCh <- realMain(ctx, nil, pw, &stderr)
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("readiness failed: %v stderr=%q", err, stderr.String())
+	}
+	var announced map[string]string
+	if err := json.Unmarshal([]byte(line), &announced); err != nil {
+		cancel()
+		t.Fatalf("invalid readiness %q: %v", line, err)
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	indexResp, err := client.Get(announced["origin"] + "/")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	indexBody, _ := io.ReadAll(indexResp.Body)
+	_ = indexResp.Body.Close()
+	if indexResp.StatusCode != http.StatusOK || !bytes.Contains(indexBody, []byte("Factory operating board")) || !bytes.Contains(indexBody, []byte("main.js")) {
+		cancel()
+		t.Fatalf("embedded index status=%d body=%q", indexResp.StatusCode, string(indexBody))
+	}
+	jsResp, err := client.Get(announced["origin"] + "/main.js")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = jsResp.Body.Close()
+	if jsResp.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("embedded main.js status=%d want 200", jsResp.StatusCode)
+	}
+
+	unauthResp, err := client.Post(announced["origin"]+"/selamy.factory.v1.BoardService/InspectBoard", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		cancel()
+		t.Fatalf("unauthenticated status=%d want 401", unauthResp.StatusCode)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, announced["origin"]+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+announced["token"])
+	authResp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	authBody, _ := io.ReadAll(authResp.Body)
+	_ = authResp.Body.Close()
+	if authResp.StatusCode != http.StatusOK || !bytes.Contains(authBody, []byte(`"mode":"PAUSED"`)) {
+		cancel()
+		t.Fatalf("authenticated status=%d body=%q", authResp.StatusCode, string(authBody))
+	}
+
+	cancel()
+	if code := <-exitCh; code != 0 {
+		t.Fatalf("default fixture exited %d stderr=%q", code, stderr.String())
+	}
+
+	// Invalid optional flags must produce actionable errors before announcing readiness.
+	emptyDir := t.TempDir()
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"missing assets dir", []string{"--assets", filepath.Join(t.TempDir(), "absent")}, []string{"--assets", "omit --assets"}},
+		{"assets file", []string{"--assets", filePath}, []string{"--assets", "omit --assets"}},
+		{"assets missing index", []string{"--assets", emptyDir}, []string{"index.html", "omit --assets"}},
+		{"unknown scene", []string{"--scene", "bogus"}, []string{"omit --scene", "film-populated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r, e bytes.Buffer
+			if code := realMain(context.Background(), tc.args, &r, &e); code != 1 || r.Len() != 0 {
+				t.Fatalf("code=%d readiness=%q stderr=%q", code, r.String(), e.String())
+			}
+			for _, sub := range tc.want {
+				if !strings.Contains(e.String(), sub) {
+					t.Fatalf("stderr %q missing %q", e.String(), sub)
+				}
+			}
+		})
 	}
 }
