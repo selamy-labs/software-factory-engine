@@ -216,19 +216,29 @@ def validate_wire_receipt(scenario_id: str, receipt: Mapping[str, Any], expected
     raise ValueError(f"{scenario_id}: unsupported receipt kind {expected_kind!r}")
 
 
-def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+def _correlate_accepted_receipts(
+    scenario_id: str,
+    http_resps: Sequence[Mapping[str, Any]],
+    owner_recs: Sequence[Mapping[str, Any]],
+) -> List[Mapping[str, Any]]:
     ok_reqs = [r for r in http_resps if r.get("status") == 200]
     if not ok_reqs:
         raise ValueError(f"{scenario_id}: no HTTP 200 Connect InspectBoard responses")
     by_id = {w.get("request_id"): w for w in owner_recs if w.get("request_id")}
-    matched_ids: List[str] = []
+    matched: List[Mapping[str, Any]] = []
     for req in ok_reqs:
         rid = req.get("requestId", "")
         owner = by_id.get(rid)
         if not rid or owner is None or owner.get("outcome") != "accepted" or owner.get("grpc_code") != "OK":
             raise ValueError(f"{scenario_id}: missing correlated OK owner receipt for X-Request-Id {rid!r}")
-        matched_ids.append(rid)
-    return f"owner seq={[w.get('seq') for w in owner_recs]} request_ids={matched_ids} mode={owner_recs[-1].get('mode')!r}"
+        matched.append(owner)
+    return matched
+
+
+def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+    matched = _correlate_accepted_receipts(scenario_id, http_resps, owner_recs)
+    matched_ids = [w.get("request_id") for w in matched]
+    return f"owner seq={[w.get('seq') for w in matched]} request_ids={matched_ids} mode={matched[-1].get('mode')!r}"
 
 
 def _validate_phone_signout(scenario_id: str, receipt: Mapping[str, Any]) -> str:
@@ -251,6 +261,35 @@ def _validate_degraded_recovered(scenario_id: str, http_resps: Sequence[Mapping[
     return f"correlated sequence {[w.get('request_id') + ':' + w.get('outcome') for w in owner_recs]}"
 
 
+def _validate_healthy_control_receipt(scenario_id: str, owner_rec: Mapping[str, Any]) -> None:
+    sources = {s.get("repository"): s.get("status", "") for s in owner_rec.get("sources", [])}
+    if "observed" not in sources.get("fictional/project", "") or "observed" not in sources.get("fictional/second", ""):
+        raise ValueError(f"{scenario_id}: healthyControl sources not both observed: {sources}")
+    calls = owner_rec.get("fake_calls", [])
+    if (
+        not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in calls)
+        or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "ok" for c in calls)
+        or any(c.get("outcome") != "ok" for c in calls)
+    ):
+        raise ValueError(f"{scenario_id}: healthyControl fake_calls invalid: {calls}")
+
+
+def _validate_failure_phase_receipt(scenario_id: str, owner_rec: Mapping[str, Any]) -> None:
+    sources = {s.get("repository"): s.get("status", "") for s in owner_rec.get("sources", [])}
+    if (
+        "observed" not in sources.get("fictional/project", "")
+        or "stale — refresh unavailable or incomplete" not in sources.get("fictional/second", "")
+    ):
+        raise ValueError(f"{scenario_id}: singleSourceFailure sources unexpected: {sources}")
+    calls = owner_rec.get("fake_calls", [])
+    if (
+        not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in calls)
+        or any(c.get("repository") == "fictional/project" and c.get("outcome") != "ok" for c in calls)
+        or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "failed" for c in calls)
+    ):
+        raise ValueError(f"{scenario_id}: singleSourceFailure fake_calls invalid: {calls}")
+
+
 def _validate_single_source_failure(scenario_id: str, receipt: Mapping[str, Any]) -> str:
     if "openGapOwner" in receipt:
         raise ValueError(f"{scenario_id}: openGapOwner shortcut is not allowed on implemented scenario")
@@ -260,37 +299,16 @@ def _validate_single_source_failure(scenario_id: str, receipt: Mapping[str, Any]
         raise ValueError(f"{scenario_id}: missing healthyControl or singleSourceFailure phase receipt")
     h_http, h_recs = healthy.get("httpResponses", []), healthy.get("ownerReceipts", [])
     f_http, f_recs = failure.get("httpResponses", []), failure.get("ownerReceipts", [])
-    _validate_accepted_correlated(f"{scenario_id}.healthyControl", h_http, h_recs)
-    _validate_accepted_correlated(f"{scenario_id}.singleSourceFailure", f_http, f_recs)
+    h_matched = _correlate_accepted_receipts(f"{scenario_id}.healthyControl", h_http, h_recs)
+    f_matched = _correlate_accepted_receipts(f"{scenario_id}.singleSourceFailure", f_http, f_recs)
 
-    h_last, f_last = h_recs[-1], f_recs[-1]
-    h_sources = {s.get("repository"): s.get("status", "") for s in h_last.get("sources", [])}
-    if "observed" not in h_sources.get("fictional/project", "") or "observed" not in h_sources.get("fictional/second", ""):
-        raise ValueError(f"{scenario_id}: healthyControl sources not both observed: {h_sources}")
-    h_calls = h_last.get("fake_calls", [])
-    if (
-        not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in h_calls)
-        or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "ok" for c in h_calls)
-        or any(c.get("outcome") != "ok" for c in h_calls)
-    ):
-        raise ValueError(f"{scenario_id}: healthyControl fake_calls invalid: {h_calls}")
+    for h_rec in h_matched:
+        _validate_healthy_control_receipt(scenario_id, h_rec)
+    for f_rec in f_matched:
+        _validate_failure_phase_receipt(scenario_id, f_rec)
 
-    f_sources = {s.get("repository"): s.get("status", "") for s in f_last.get("sources", [])}
-    if (
-        "observed" not in f_sources.get("fictional/project", "")
-        or "stale — refresh unavailable or incomplete" not in f_sources.get("fictional/second", "")
-    ):
-        raise ValueError(f"{scenario_id}: singleSourceFailure sources unexpected: {f_sources}")
-    f_calls = f_last.get("fake_calls", [])
-    if (
-        not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in f_calls)
-        or any(c.get("repository") == "fictional/project" and c.get("outcome") != "ok" for c in f_calls)
-        or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "failed" for c in f_calls)
-    ):
-        raise ValueError(f"{scenario_id}: singleSourceFailure fake_calls invalid: {f_calls}")
-
-    h_ids = [r.get("requestId") for r in h_http if r.get("status") == 200]
-    f_ids = [r.get("requestId") for r in f_http if r.get("status") == 200]
+    h_ids = [r.get("request_id") for r in h_matched]
+    f_ids = [r.get("request_id") for r in f_matched]
     return f"healthy req={h_ids} (both ok) -> failure req={f_ids} (fictional/project ok, fictional/second fake failed)"
 
 

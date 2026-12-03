@@ -195,6 +195,37 @@ class HostedVerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", bad_healthy, "single_source_failure_correlated")
 
+    def test_single_source_failure_ignores_unrelated_trailing_receipts(self):
+        base = self._receipt_for("single_source_failure_correlated")
+        unrelated_trailing = {
+            "seq": 99,
+            "request_id": "unrelated-probe",
+            "outcome": "accepted",
+            "grpc_code": "OK",
+            "mode": "PAUSED",
+            "sources": [],
+            "fake_calls": [],
+        }
+
+        with_trailing = json.loads(json.dumps(base))
+        with_trailing["healthyControl"]["ownerReceipts"].append(unrelated_trailing)
+        with_trailing["singleSourceFailure"]["ownerReceipts"].append(unrelated_trailing)
+        summary = hosted_mod.validate_wire_receipt(
+            "hosted-14-single-source-failure", with_trailing, "single_source_failure_correlated"
+        )
+        self.assertIn("fictional/second fake failed", summary)
+
+        masked_invalid = json.loads(json.dumps(base))
+        valid_failure_receipt = json.loads(json.dumps(masked_invalid["singleSourceFailure"]["ownerReceipts"][0]))
+        valid_failure_receipt["seq"] = 99
+        valid_failure_receipt["request_id"] = "unrelated-probe"
+        masked_invalid["singleSourceFailure"]["ownerReceipts"][0]["fake_calls"][1]["outcome"] = "ok"
+        masked_invalid["singleSourceFailure"]["ownerReceipts"].append(valid_failure_receipt)
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt(
+                "hosted-14-single-source-failure", masked_invalid, "single_source_failure_correlated"
+            )
+
     def test_fails_closed_on_missing_scenario_or_leaked_denied_owner_call(self):
         missing = self._build_archive(skip_id="hosted-15-control-missing-malformed")
         with self.assertRaises(ValueError):
