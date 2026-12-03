@@ -157,10 +157,14 @@ class _Publication:
             raise ValueError("multiple Factory App recording comments")
         return matches[0] if matches else None
 
-    def check_head(self, expected):
+    def check_head(self, expected, *, expected_merge=None, freshness_check=None):
         pr = self.request("GET", f"/pulls/{self.pr}")
         if pr["state"] != "open" or pr["head"]["sha"] != expected:
             raise ValueError("PR closed or head changed before publication")
+        if expected_merge is not None and pr.get("merge_commit_sha") != expected_merge:
+            raise ValueError("PR test merge changed before publication")
+        if freshness_check is not None:
+            freshness_check()
 
     def assert_deleted(self, comment_id):
         # A marker missing from a list can also mean someone edited its body.
@@ -235,7 +239,7 @@ class _Publication:
             return self.request("PATCH", f"/issues/comments/{comment['id']}", {"body": state["body"]})
         return self.request("POST", f"/issues/{self.pr}/comments", {"body": state["body"]})
 
-    def recreate(self, tip, prior, current_head):
+    def recreate(self, tip, prior, current_head, *, expected_merge=None, freshness_check=None):
         # An older delivery can restore the exact latest receipt, never its own
         # superseded body. Retain the older immutable media commit and links.
         body = prior.get("body")
@@ -249,7 +253,11 @@ class _Publication:
                      nonce=uuid.uuid4().hex, comment_id=None, replaces_comment_id=prior["comment_id"])
         reserved = self.advance(tip, tree, state)
         try:
-            self.check_head(current_head)
+            self.check_head(
+                current_head,
+                expected_merge=expected_merge,
+                freshness_check=freshness_check,
+            )
         except ValueError:
             self.advance(reserved, tree, prior)
             raise
@@ -275,7 +283,7 @@ def _result(status, publication, receipt):
     return result
 
 
-def publish(api, repo, pr_number, validated_evidence, directory, *, app_id, run_created_at, current_head, conclusion, gate_versions=None):
+def publish(api, repo, pr_number, validated_evidence, directory, *, app_id, run_created_at, current_head, conclusion, gate_versions=None, freshness_check=None):
     """Publish once using verified native inputs. The injected API must not retry writes."""
     evidence = evidence_schema.validate(validated_evidence, directory)
     if (repo, pr_number, current_head) != (evidence["repo"], evidence["pr_number"], evidence["pr_head_sha"]):
@@ -284,8 +292,9 @@ def publish(api, repo, pr_number, validated_evidence, directory, *, app_id, run_
     gates = renderer.gate_vector({} if gate_versions is None else gate_versions)
     if type(app_id) is not int or app_id <= 0:
         raise ValueError("invalid trusted App ID")
+    expected_merge = evidence["tested_sha"] if evidence["tested_sha"] != current_head else None
     pub = _Publication(api, repo, pr_number, app_id)
-    pub.check_head(current_head)
+    pub.check_head(current_head, expected_merge=expected_merge, freshness_check=freshness_check)
     tip, prior = pub.tip()
     comment = pub.comment()
     desired = dict(pr_head_sha=current_head, run_started_at=run_created_at, run_id=evidence["run_id"], run_attempt=evidence["run_attempt"])
@@ -311,7 +320,17 @@ def publish(api, repo, pr_number, validated_evidence, directory, *, app_id, run_
         rebuild_legacy = not comment and not prior.get("body") and desired == prior["meta"]
         if comparison <= 0 and not rebuild_legacy:
             if not comment:
-                return _result("recreated", pub, pub.recreate(tip, prior, current_head))
+                return _result(
+                    "recreated",
+                    pub,
+                    pub.recreate(
+                        tip,
+                        prior,
+                        current_head,
+                        expected_merge=expected_merge,
+                        freshness_check=freshness_check,
+                    ),
+                )
             status = "unchanged" if desired == prior["meta"] else "superseded"
             return _result(status, pub, prior)
     elif comment:
@@ -347,7 +366,7 @@ def publish(api, repo, pr_number, validated_evidence, directory, *, app_id, run_
     state.update(last_verified=last_verified, conclusion=conclusion)
     reserved = pub.advance(tip, tree, state, media_parent=media)
     try:
-        pub.check_head(current_head)
+        pub.check_head(current_head, expected_merge=expected_merge, freshness_check=freshness_check)
     except ValueError:
         # No comment mutation was issued. Relinquish this reservation, keeping
         # the last confirmed receipt as the freshness watermark.
