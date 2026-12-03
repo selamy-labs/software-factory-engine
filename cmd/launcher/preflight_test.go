@@ -18,6 +18,7 @@ import (
 	"github.com/selamy-labs/software-factory-engine/internal/credentials"
 	"github.com/selamy-labs/software-factory-engine/internal/fixture"
 	"github.com/selamy-labs/software-factory-engine/internal/runner"
+	"github.com/selamy-labs/software-factory-engine/internal/trustedrepo"
 	factoryv1 "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1"
 )
 
@@ -1019,13 +1020,13 @@ func TestVerifyCommitPins_NegativeCases(t *testing.T) {
 
 func TestIsDefinitionPath_Matches(t *testing.T) {
 	defs := []string{".pre-commit-config.yaml", "tools/hooks", "BUILD.bazel"}
-	if !isDefinitionPath(".pre-commit-config.yaml", defs) {
+	if !trustedrepo.IsDefinitionPath(".pre-commit-config.yaml", defs) {
 		t.Fatal("expected exact match for .pre-commit-config.yaml")
 	}
-	if !isDefinitionPath("tools/hooks/run.sh", defs) {
+	if !trustedrepo.IsDefinitionPath("tools/hooks/run.sh", defs) {
 		t.Fatal("expected prefix match for tools/hooks/run.sh")
 	}
-	if isDefinitionPath("internal/runner/preflight.go", defs) {
+	if trustedrepo.IsDefinitionPath("internal/runner/preflight.go", defs) {
 		t.Fatal("unexpected match for unrelated file")
 	}
 }
@@ -1622,23 +1623,24 @@ func TestFileSHA256_RejectsSymlinkAndFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := fileSHA256(regFile)
+	deadline := time.Now().Add(DefaultHashTimeout)
+	h, err := fileSHA256WithDeadline(regFile, deadline)
 	if err != nil || h == "" {
-		t.Fatalf("expected fileSHA256 to succeed on regular file, got h=%q, err=%v", h, err)
+		t.Fatalf("expected fileSHA256WithDeadline to succeed on regular file, got h=%q, err=%v", h, err)
 	}
 
 	symFile := filepath.Join(dir, "sym.txt")
 	if err := os.Symlink(regFile, symFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fileSHA256(symFile); err == nil {
-		t.Fatal("expected fileSHA256 to reject symlink, got nil error")
+	if _, err := fileSHA256WithDeadline(symFile, deadline); err == nil {
+		t.Fatal("expected fileSHA256WithDeadline to reject symlink, got nil error")
 	}
 
 	fifoFile := filepath.Join(dir, "test.fifo")
 	if err := syscall.Mknod(fifoFile, syscall.S_IFIFO|0o600, 0); err == nil {
-		if _, err := fileSHA256(fifoFile); err == nil {
-			t.Fatal("expected fileSHA256 to reject FIFO, got nil error")
+		if _, err := fileSHA256WithDeadline(fifoFile, deadline); err == nil {
+			t.Fatal("expected fileSHA256WithDeadline to reject FIFO, got nil error")
 		}
 	}
 }
@@ -2541,12 +2543,13 @@ func TestPreflight_HelperCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := fileSHA256(f1)
+	deadline := time.Now().Add(DefaultHashTimeout)
+	h, err := fileSHA256WithDeadline(f1, deadline)
 	if err != nil || h == "" {
-		t.Fatalf("expected fileSHA256 on valid file, got hash %q err %v", h, err)
+		t.Fatalf("expected fileSHA256WithDeadline on valid file, got hash %q err %v", h, err)
 	}
-	if _, err := fileSHA256(tmp); err == nil {
-		t.Fatal("expected fileSHA256 on directory to fail")
+	if _, err := fileSHA256WithDeadline(tmp, deadline); err == nil {
+		t.Fatal("expected fileSHA256WithDeadline on directory to fail")
 	}
 
 	// SOL-25-07: intermediate directory symlink replacement must be detected and refused
@@ -2563,8 +2566,8 @@ func TestPreflight_HelperCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	symlinkPath := filepath.Join(symlinkDir, "target.txt")
-	if _, err := fileSHA256(symlinkPath); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected fileSHA256 on intermediate symlink path to fail, got %v", err)
+	if _, err := fileSHA256WithDeadline(symlinkPath, deadline); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected fileSHA256WithDeadline on intermediate symlink path to fail, got %v", err)
 	}
 }
 
@@ -2583,8 +2586,8 @@ func TestFileSHA256_IntermediateDirectorySymlinkRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	symlinkPath := filepath.Join(symlinkDir, "target.txt")
-	if _, err := fileSHA256(symlinkPath); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected fileSHA256 on intermediate symlink path to fail, got %v", err)
+	if _, err := fileSHA256WithDeadline(symlinkPath, time.Now().Add(DefaultHashTimeout)); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected fileSHA256WithDeadline on intermediate symlink path to fail, got %v", err)
 	}
 }
 

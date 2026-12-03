@@ -344,13 +344,6 @@ func safeReadMetadataFileRelative(ctx context.Context, cloneDir, relPath string,
 	return readAndValidateFile(fileFd, cleanRel, maxBytes)
 }
 
-func safeReadMetadataFile(path string, maxBytes int64) ([]byte, error) {
-	cleanPath := filepath.Clean(path)
-	dir := filepath.Dir(cleanPath)
-	base := filepath.Base(cleanPath)
-	return safeReadMetadataFileRelative(context.Background(), dir, base, maxBytes)
-}
-
 // ReadAgentCommitSHAContext is the ONLY function permitted to read the agent clone's .git metadata.
 // It parses .git/HEAD and resolves packed or symbolic references to a 40-character hex commit SHA
 // under an enforced bounded deadline.
@@ -441,10 +434,6 @@ func parseRefContent(ctx context.Context, cloneDir, content string) (string, err
 		return "", err
 	}
 	return readPackedRefContext(ctx, cloneDir, refRel)
-}
-
-func readPackedRef(cloneDir, refRel string) (string, error) {
-	return readPackedRefContext(context.Background(), cloneDir, refRel)
 }
 
 func readPackedRefContext(ctx context.Context, cloneDir, refRel string) (string, error) {
@@ -583,7 +572,8 @@ func CheckCleanWorktree(ctx context.Context, dir string) error {
 	return nil
 }
 
-func isDefinitionPath(f string, defPaths []string) bool {
+// IsDefinitionPath reports whether f equals or lies beneath any path in defPaths.
+func IsDefinitionPath(f string, defPaths []string) bool {
 	cleanF := filepath.Clean(f)
 	for _, p := range defPaths {
 		cleanP := filepath.Clean(p)
@@ -606,7 +596,7 @@ func CheckDefinitionsUntouched(ctx context.Context, storeDir, base, head string,
 		if f == "" {
 			continue
 		}
-		if (isProtected != nil && isProtected(f)) || isDefinitionPath(f, defPaths) {
+		if (isProtected != nil && isProtected(f)) || IsDefinitionPath(f, defPaths) {
 			return fmt.Errorf("gate-definition-modified: %s", f)
 		}
 	}

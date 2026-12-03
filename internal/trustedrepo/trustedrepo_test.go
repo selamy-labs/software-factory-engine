@@ -294,22 +294,22 @@ func TestTrustedRepo_CheckCleanWorktreeAndDefinitionsUntouched_Failures(t *testi
 		t.Fatalf("expected nil when modified file not in defPaths, got: %v", errUntouched)
 	}
 
-	// readPackedRef with peeled tag and comments in isolated temp directory
+	// readPackedRefContext with peeled tag and comments in isolated temp directory
 	packTestDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(packTestDir, ".git"), 0o755)
 	packedWithComments := "# pack-refs with: peeled-tags\n# comment\n1111111111111111111111111111111111111111 refs/heads/main\n"
 	_ = os.WriteFile(filepath.Join(packTestDir, ".git", "packed-refs"), []byte(packedWithComments), 0o644)
-	if _, err := readPackedRef(packTestDir, "refs/heads/main"); err != nil {
+	if _, err := readPackedRefContext(ctx, packTestDir, "refs/heads/main"); err != nil {
 		t.Fatalf("unexpected error reading packed-refs with comments: %v", err)
 	}
 
-	// readPackedRef missing packed-refs file
-	if _, err := readPackedRef(filepath.Join(dir, "no-git"), "refs/heads/main"); err == nil {
+	// readPackedRefContext missing packed-refs file
+	if _, err := readPackedRefContext(ctx, filepath.Join(dir, "no-git"), "refs/heads/main"); err == nil {
 		t.Fatal("expected error when packed-refs file missing")
 	}
 
-	// readPackedRef ref not found in file
-	if _, err := readPackedRef(packTestDir, "refs/heads/nonexistent"); err == nil {
+	// readPackedRefContext ref not found in file
+	if _, err := readPackedRefContext(ctx, packTestDir, "refs/heads/nonexistent"); err == nil {
 		t.Fatal("expected ref not found in packed-refs")
 	}
 
@@ -486,7 +486,7 @@ func TestTrustedRepo_SafeReadMetadataFile_RejectsFIFOWithoutBlocking(t *testing.
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := safeReadMetadataFile(fifoPath, 4096)
+		_, err := safeReadMetadataFileRelative(context.Background(), dir, "metadata-fifo", 4096)
 		done <- err
 	}()
 
@@ -496,7 +496,7 @@ func TestTrustedRepo_SafeReadMetadataFile_RejectsFIFOWithoutBlocking(t *testing.
 			t.Fatalf("expected not regular file error, got: %v", err)
 		}
 	case <-time.After(1 * time.Second):
-		t.Fatal("safeReadMetadataFile blocked on FIFO instead of failing immediately")
+		t.Fatal("safeReadMetadataFileRelative blocked on FIFO instead of failing immediately")
 	}
 }
 
@@ -648,9 +648,9 @@ func TestTrustedRepo_SafeReadMetadataFile_RejectsSymlinkDirectly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := safeReadMetadataFile(symlink, 4096)
+	_, err := safeReadMetadataFileRelative(context.Background(), dir, "link.txt", 4096)
 	if err == nil {
-		t.Fatal("expected safeReadMetadataFile to reject symlink, got nil error")
+		t.Fatal("expected safeReadMetadataFileRelative to reject symlink, got nil error")
 	}
 }
 

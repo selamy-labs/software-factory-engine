@@ -68,6 +68,7 @@ go_test(
         "//internal/fixture",
         "//internal/review",
         "//internal/runner",
+        "//internal/trustedrepo",
         "//proto/selamy/factory/v1:factory_go_proto",
         "@net_pgregory_rapid//:rapid",
         "@org_golang_google_protobuf//encoding/protojson",

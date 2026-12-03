@@ -204,20 +204,6 @@ func isInsideDir(path, dir string) bool {
 	return strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator))
 }
 
-func isDefinitionPath(file string, defPaths []string) bool {
-	cleanFile := filepath.Clean(file)
-	for _, p := range defPaths {
-		cleanP := filepath.Clean(p)
-		if cleanFile == cleanP {
-			return true
-		}
-		if strings.HasPrefix(cleanFile, cleanP+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *attempt) verifyParentDescendsFromPin(ctx context.Context, pin, parent string) error {
 	if a.storeDir == "" {
 		return semantic("terminal-refusal: missing-trusted-store-dir")
@@ -323,10 +309,6 @@ func fileSHA256UnderRoot(rootFd int, relPath string, deadline time.Time) (string
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func fileSHA256(path string) (string, error) {
-	return fileSHA256WithDeadline(path, time.Now().Add(DefaultHashTimeout))
 }
 
 func fileSHA256WithDeadline(path string, deadline time.Time) (string, error) {
