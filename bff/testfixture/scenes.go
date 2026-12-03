@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,7 @@ type sceneSpec struct {
 	control        string
 	initialRefresh bool
 	failRepo       string
+	writeWorkers   bool
 }
 
 var hostedScenes = map[string]sceneSpec{
@@ -29,7 +31,8 @@ var hostedScenes = map[string]sceneSpec{
 	"film-multi-repo":            {control: "paused"},
 	"hosted-cross-repo":          {control: "paused"},
 	"hosted-safe-links":          {control: "paused"},
-	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second"},
+	"film-multi-repo-healthy":    {control: "paused", initialRefresh: true, writeWorkers: true},
+	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second", writeWorkers: true},
 	"film-control-missing":       {control: "missing"},
 	"film-control-malformed":     {control: "malformed"},
 }
@@ -55,14 +58,12 @@ func buildSceneSnapshot(scene string, now time.Time) (*factoryv1.BoardSnapshot, 
 		return filmPopulatedSnapshot(now), released, nil
 	case "film-stale":
 		return filmStaleSnapshot(now), false, nil
-	case "film-multi-repo":
+	case "film-multi-repo", "film-multi-repo-healthy", "film-single-source-failure":
 		return filmMultiRepoSnapshot(now), false, nil
 	case "hosted-cross-repo":
 		return hostedCrossRepoSnapshot(now), false, nil
 	case "hosted-safe-links":
 		return hostedSafeLinksSnapshot(now), false, nil
-	case "film-single-source-failure":
-		return filmMultiRepoSnapshot(now), false, nil
 	default:
 		return nil, false, fmt.Errorf("testfixture: unknown scene %q", scene)
 	}
@@ -118,37 +119,105 @@ func hostedSafeLinksSnapshot(now time.Time) *factoryv1.BoardSnapshot {
 	}
 }
 
+type fakeSourceCall struct {
+	Repository string `json:"repository"`
+	Route      string `json:"route"`
+	Outcome    string `json:"outcome"`
+	Error      string `json:"error,omitempty"`
+}
+
 type syntheticBoardAPI struct {
 	failRepo string
 	pass     atomic.Int64
+	mu       sync.Mutex
+	calls    []fakeSourceCall
+}
+
+func (s *syntheticBoardAPI) recordCall(repo, route, outcome, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, fakeSourceCall{Repository: repo, Route: route, Outcome: outcome, Error: errMsg})
+}
+
+func (s *syntheticBoardAPI) snapshotCalls() []fakeSourceCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]fakeSourceCall(nil), s.calls...)
+}
+
+func routeRepo(route string) string {
+	switch {
+	case strings.Contains(route, "fictional/second"),
+		strings.Contains(route, "fictional%2Fsecond"),
+		strings.Contains(route, "name%3A%22second%22"):
+		return "fictional/second"
+	case strings.Contains(route, "fictional/project"),
+		strings.Contains(route, "fictional%2Fproject"),
+		strings.Contains(route, "name%3A%22project%22"):
+		return "fictional/project"
+	default:
+		return ""
+	}
 }
 
 func (s *syntheticBoardAPI) Get(_ context.Context, route string, out any) error {
-	if s.failRepo != "" && strings.Contains(route, s.failRepo) {
-		return errors.New("synthetic source unavailable")
+	repo := routeRepo(route)
+	if s.failRepo != "" && repo == s.failRepo {
+		err := errors.New("synthetic source unavailable")
+		s.recordCall(repo, route, "failed", err.Error())
+		return err
 	}
-	payload := s.responseFor(route)
+	payload := s.responseFor(repo, route)
 	if payload == "" {
-		return fmt.Errorf("unexpected synthetic board route: %s", route)
+		err := fmt.Errorf("unexpected synthetic board route: %s", route)
+		s.recordCall(repo, route, "error", err.Error())
+		return err
 	}
-	return json.Unmarshal([]byte(payload), out)
+	if err := json.Unmarshal([]byte(payload), out); err != nil {
+		s.recordCall(repo, route, "error", err.Error())
+		return err
+	}
+	s.recordCall(repo, route, "ok", "")
+	return nil
 }
 
-func (s *syntheticBoardAPI) responseFor(route string) string {
+func (s *syntheticBoardAPI) responseFor(repo, route string) string {
 	pass := s.pass.Load()
 	statusSuffix := ""
 	if pass > 0 {
 		statusSuffix = fmt.Sprintf(" (recovered refresh pass %d)", pass)
 	}
+	if repo == "fictional/second" {
+		return secondResponse(route, statusSuffix)
+	}
+	return projectResponse(route, statusSuffix)
+}
+
+func projectResponse(route, statusSuffix string) string {
 	switch {
 	case strings.Contains(route, "/issues?state=open"):
-		return fmt.Sprintf(`[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/fictional/project/issues/101"}]`, statusSuffix)
+		return fmt.Sprintf(`[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/fictional/project/issues/101"},{"number":102,"title":"Healthy repo active issue #102%s","html_url":"https://github.com/fictional/project/issues/102"}]`, statusSuffix, statusSuffix)
 	case strings.Contains(route, "/pulls?state=open"):
 		return fmt.Sprintf(`[{"number":204,"title":"PR #204: Healthy source green review%s","html_url":"https://github.com/fictional/project/pull/204","state":"open"}]`, statusSuffix)
 	case strings.HasPrefix(route, "search/issues"):
 		return `{"total_count":0,"incomplete_results":false,"items":[]}`
 	case strings.HasPrefix(route, "graphql?"):
 		return `{"data":{"repository":{"p204":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`
+	default:
+		return ""
+	}
+}
+
+func secondResponse(route, statusSuffix string) string {
+	switch {
+	case strings.Contains(route, "/issues?state=open"):
+		return fmt.Sprintf(`[{"number":201,"title":"fictional/second #201: Healthy secondary issue%s","html_url":"https://github.com/fictional/second/issues/201"}]`, statusSuffix)
+	case strings.Contains(route, "/pulls?state=open"):
+		return fmt.Sprintf(`[{"number":301,"title":"fictional/second PR #301: Healthy secondary review%s","html_url":"https://github.com/fictional/second/pull/301","state":"open"}]`, statusSuffix)
+	case strings.HasPrefix(route, "search/issues"):
+		return `{"total_count":0,"incomplete_results":false,"items":[]}`
+	case strings.HasPrefix(route, "graphql?"):
+		return `{"data":{"repository":{"p301":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`
 	default:
 		return ""
 	}
