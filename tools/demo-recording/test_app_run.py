@@ -247,6 +247,52 @@ class NativeBindingTest(unittest.TestCase):
                     self.load(required_workflow_ids=[11])
                 self.assertFalse(self.dest.exists())
 
+    def test_failed_producer_allows_missing_or_pending_required_workflow_for_stale_downgrade(
+        self,
+    ):
+        for state in ("missing", "pending"):
+            with self.subTest(state=state):
+                self.fx = Fixture()
+                self.fx.run["conclusion"] = "failure"
+                if state == "missing":
+                    self.fx.gate_rows = []
+                else:
+                    self.fx.gate["status"] = "in_progress"
+                    self.fx.gate["conclusion"] = None
+                versions = {"stale": [1, 1]}
+                dest = Path(self.temp.name) / state
+                proof, _, head, status = self.load(
+                    destination=dest,
+                    required_workflow_ids=[11],
+                    gate_versions=versions,
+                )
+                self.assertEqual(
+                    (proof["stories"], head, status, versions),
+                    ([], self.fx.head, "failure", {}),
+                )
+                self.assertFalse(self.fx.artifact_listed)
+                self.assertFalse(self.fx.downloaded)
+                self.assertTrue((dest / "evidence.json").exists())
+
+    def test_failed_producer_still_rejects_unbound_or_mismatched_pending_required_workflow(
+        self,
+    ):
+        for change in ("unbound", "base", "workflow"):
+            with self.subTest(change=change):
+                self.fx = Fixture()
+                self.fx.run["conclusion"] = "failure"
+                self.fx.gate["status"] = "in_progress"
+                self.fx.gate["conclusion"] = None
+                if change == "unbound":
+                    self.fx.gate["pull_requests"] = []
+                if change == "base":
+                    self.fx.gate["pull_requests"][0]["base"]["sha"] = "f" * 40
+                if change == "workflow":
+                    self.fx.gate_blob = "a" * 40
+                with self.assertRaises(ValueError):
+                    self.load(required_workflow_ids=[11])
+                self.assertFalse(self.dest.exists())
+
     def test_native_failure_uses_only_verified_metadata(self):
         self.fx.run["conclusion"] = "failure"
         self.fx.evidence["stories"][0]["title"] = "untrusted title"

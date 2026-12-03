@@ -209,6 +209,8 @@ def _native_binding(
     workflow_id,
     checkout_mode,
     workflow_blob_sha=None,
+    *,
+    require_terminal=True,
 ):
     pr = api.request("GET", f"{root}/pulls/{pr_number}")
     runs = f"{root}/actions/runs/{run_id}"
@@ -269,7 +271,9 @@ def _native_binding(
     )
     if _workflow_blob(api, root, path, tested) != expected_blob:
         raise ValueError("workflow differs from the reviewed repository policy")
-    if run["status"] != "completed" or run["conclusion"] not in TERMINAL:
+    if require_terminal and (
+        run["status"] != "completed" or run["conclusion"] not in TERMINAL
+    ):
         raise ValueError("workflow does not have a known terminal conclusion")
     return run, head, tested if checkout_mode == "merge" else head
 
@@ -288,7 +292,7 @@ def _linked_pr(run, *, number=None, native_id=None):
     return matches[0]
 
 
-def _latest_for_pr(api, root, workflow_id, head, native_pr):
+def _latest_for_pr(api, root, workflow_id, head, native_pr, *, allow_missing=False):
     path = f"{root}/actions/workflows/{workflow_id}/runs?event=pull_request&head_sha={head}"
     matches = []
     for run in api.pages(path):
@@ -299,6 +303,8 @@ def _latest_for_pr(api, root, workflow_id, head, native_pr):
         if any(pr["id"] == native_pr["id"] for pr in run["pull_requests"]):
             matches.append(run)
     if not matches:
+        if allow_missing:
+            return None
         raise ValueError(f"workflow {workflow_id} has no current PR run")
     return max(matches, key=lambda run: (_timestamp(run["created_at"]), run["id"]))
 
@@ -316,8 +322,18 @@ def _required_gates(api, root, repo, pr_number, producer, required_ids):
         raise ValueError("a newer recording workflow run or attempt exists")
     versions = {}
     conclusion = producer["conclusion"]
+    producer_succeeded = conclusion == "success"
     for workflow_id in sorted(required_ids):
-        latest = _latest_for_pr(api, root, workflow_id, head, source_pr)
+        latest = _latest_for_pr(
+            api,
+            root,
+            workflow_id,
+            head,
+            source_pr,
+            allow_missing=not producer_succeeded,
+        )
+        if latest is None:
+            continue
         try:
             gate, current_head, _ = _native_binding(
                 api,
@@ -328,6 +344,7 @@ def _required_gates(api, root, repo, pr_number, producer, required_ids):
                 latest["run_attempt"],
                 workflow_id,
                 "head",
+                require_terminal=producer_succeeded,
             )
         except ValueError as exc:
             raise ValueError(
@@ -338,7 +355,8 @@ def _required_gates(api, root, repo, pr_number, producer, required_ids):
             raise ValueError(
                 f"required workflow {workflow_id} was tested on a different revision"
             )
-        versions[str(workflow_id)] = [gate["id"], gate["run_attempt"]]
+        if gate["status"] == "completed" and gate["conclusion"] in TERMINAL:
+            versions[str(workflow_id)] = [gate["id"], gate["run_attempt"]]
         if conclusion == "success":
             conclusion = gate["conclusion"]
     return conclusion, versions
