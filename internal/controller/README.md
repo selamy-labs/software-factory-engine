@@ -1,6 +1,6 @@
 # internal/controller
 
-**Purpose.** The controller pass of plan.md *Passes* (FR-005 to FR-008,
+**Purpose.** The controller pass (FR-005 to FR-008,
 FR-018, FR-025, FR-026): one bounded `Claim` and one bounded `Observe` per
 invocation over `store.Store` (state and artifacts buckets), `batch.Jobs`,
 `credentials.Preparer`, the versioned profile (`tools/deploy.ParseProfile`
@@ -17,7 +17,7 @@ goes through `protocol.Next`.
   `PARKED` or has no record, the lexically first claimable item (B3, the
   same rule intake admits by); its head (the
   latest `COMPLETED` intent's `new_sha`, else `base_sha`); for a work
-  claim, the *Settled set* gate of contracts/publication.md after a
+  claim, the settled-set gate after a
   publication (CI on the head concluded, read from the publisher's
   `SOURCE_CI` record keyed to the head or a receipt's `ci_result`; on
   `success` a receipt for the head exists). An unsettled head skips the

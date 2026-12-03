@@ -1,7 +1,6 @@
 # internal/intake
 
-**Purpose.** The executable form of
-`specs/002-.../contracts/intake.md` (FR-001 to FR-005a, User Story 3):
+**Purpose.** Admission validation and durable record creation (FR-001 to FR-005a, User Story 3):
 `Decide` evaluates an `IntakeRequest` against the contract's checks in the
 contract's order and returns an `IntakeDecision`; `Admit` is `Decide` plus
 the durable writes. Every rejection reason has a table test (F30 to F33,
@@ -60,7 +59,7 @@ limits, marker, watcher label and prefix, K); `ErrInvalidRequest`,
   ever reaches `READY`. So a stale read refuses, never over-admits, for
   any number of concurrent intake processes. An operator resume of a
   `PARKED` item, which does not exist yet, must write `pilot/state` to
-  keep this true (contracts/intake.md, step 5).
+  keep this true.
 - Write order on admission: item, issue body (`items/{id}/issue.md`, the
   bytes `issue_body_sha256` hashes, `IssueName`), spec (`items/{id}/spec.md`,
   the bytes `spec_sha256` hashes, `SpecName`; the controller delivers this

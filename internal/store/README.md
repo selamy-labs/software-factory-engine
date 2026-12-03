@@ -2,7 +2,7 @@
 
 **Purpose.** The compare-and-swap object store port: `Get`, `Put` and
 `Delete` conditioned on the object generation, plus `List`. Every durable
-record in `specs/002-.../data-model.md` (*Records*) lives behind it, so the
+record lives behind it, so the
 fences in I2, I3, I5 and I12 reduce to "the write carried the generation the
 caller last read".
 
