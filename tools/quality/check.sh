@@ -118,10 +118,18 @@ gate_proto-format() {
   "$(tool BUF)" format --exit-code --diff "${args[@]}"
 }
 
+grep_matches() {
+  local rc=0
+  grep "$@" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 gate_merge-markers() {
-  local f
+  local f rc=0
   mapfile -t f < <(pick '.')
-  [ ${#f[@]} -eq 0 ] || ! grep -nE '^(<{7}|={7}|>{7})( |$)' "${f[@]}"
+  [ ${#f[@]} -eq 0 ] && return 0
+  grep -nE '^(<{7}|={7}|>{7})( |$)' "${f[@]}" || rc=$?
+  [ "$rc" -eq 1 ]
 }
 
 gate_secrets() {
@@ -157,15 +165,15 @@ gate_suppressions() {
   local f hits
   mapfile -t f < <(pick '\.(go|proto|sh|bzl|bazel|ya?ml|toml|shellcheckrc)$' | grep -vxE 'api-linter.yaml|tools/quality/check.sh')
   [ ${#f[@]} -eq 0 ] && return 0
-  hits=$(grep -HnE 'nolint|lint:[[:space:]]*ignore|api-linter:|shellcheck[[:space:]]+disable|zizmor:[[:space:]]*ignore|buildifier:[[:space:]]*disable|coverage-exempt|#[[:space:]]*(noqa|nosec|type:[[:space:]]*ignore)|extend-ignore' "${f[@]}" || true)
+  hits=$(grep_matches -HnE 'nolint|lint:[[:space:]]*ignore|api-linter:|shellcheck[[:space:]]+disable|zizmor:[[:space:]]*ignore|buildifier:[[:space:]]*disable|coverage-exempt|#[[:space:]]*(noqa|nosec|type:[[:space:]]*ignore)|extend-ignore' "${f[@]}")
   # TOML configuration only: allowlist keys (gitleaks paths/regexes/
   # stopwords/commits) and every pattern line inside an ignore array are
   # suppressions too. In code these keys are ordinary identifiers.
   local tomls
   mapfile -t tomls < <(printf '%s\n' "${f[@]}" | grep -E '\.toml$' || true)
   if [ ${#tomls[@]} -gt 0 ]; then
-    hits+=$'\n'$(grep -HnE '^\s*(paths|regexes|stopwords|commits)\s*=' "${tomls[@]}" || true)
-    hits+=$'\n'$(grep -HnE '^\s*("([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"')\s*,?\s*(#.*)?$' "${tomls[@]}" || true)
+    hits+=$'\n'$(grep_matches -HnE '^\s*(paths|regexes|stopwords|commits)\s*=' "${tomls[@]}")
+    hits+=$'\n'$(grep_matches -HnE '^\s*("([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"')\s*,?\s*(#.*)?$' "${tomls[@]}")
   fi
   hits=$(printf '%s\n' "$hits" | sed '/^$/d')
   [ -z "$hits" ] && return 0
@@ -219,17 +227,72 @@ gate_complexity() {
     return 1
   fi
   if [ "$initial" = 1 ]; then
-    check_initial_complexity "$tool_bin" "${existing[@]}"
+    check_initial_complexity 1 "$tool_bin" "${existing[@]}"
+    return
+  fi
+  if [ ${#files[@]} -gt 0 ]; then
+    check_explicit_complexity "$tool_bin" "${existing[@]}"
     return
   fi
   "$tool_bin" -over 10 "${existing[@]}"
 }
 
-check_initial_complexity() {
-  local tool_bin="$1" measurements
+check_explicit_complexity() {
+  local tool_bin="$1"
   shift
+  local baseline="tools/quality/complexity_initial_baseline.txt"
+  if [ ! -f "$baseline" ] ||
+    ! git rev-parse --verify -q HEAD >/dev/null ||
+    [ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo true)" = true ]; then
+    "$tool_bin" -over 10 "$@"
+    return
+  fi
+  local roots=()
+  mapfile -t roots < <(git rev-list --max-parents=0 HEAD 2>/dev/null || true)
+  if [ "${#roots[@]}" -ne 1 ]; then
+    "$tool_bin" -over 10 "$@"
+    return
+  fi
+  local root_sha="${roots[0]}" head_sha
+  head_sha=$(git rev-parse HEAD)
+  declare -A changed=()
+  local p
+  if [ "$head_sha" != "$root_sha" ]; then
+    while IFS= read -r -d '' p; do
+      changed["$p"]=1
+    done < <(git diff -z --name-only "$root_sha" HEAD)
+  fi
+  while IFS= read -r -d '' p; do
+    changed["$p"]=1
+  done < <(git diff -z --name-only HEAD)
+  while IFS= read -r -d '' p; do
+    changed["$p"]=1
+  done < <(git ls-files -z --others --exclude-standard)
+
+  local changed_files=() unchanged_files=() file norm
+  for file in "$@"; do
+    norm="${file#./}"
+    if [ -n "${changed[$norm]:-}" ]; then
+      changed_files+=("$file")
+    else
+      unchanged_files+=("$file")
+    fi
+  done
+  local rc=0
+  if [ ${#changed_files[@]} -gt 0 ]; then
+    "$tool_bin" -over 10 "${changed_files[@]}" || rc=1
+  fi
+  if [ ${#unchanged_files[@]} -gt 0 ]; then
+    check_initial_complexity 0 "$tool_bin" "${unchanged_files[@]}" || rc=1
+  fi
+  return "$rc"
+}
+
+check_initial_complexity() {
+  local require_all="$1" tool_bin="$2" measurements
+  shift 2
   measurements=$("$tool_bin" -over 0 "$@") || return 1
-  awk '
+  awk -v require_all="$require_all" '
     FILENAME == ARGV[1] {
       if ($0 ~ /^#/ || NF == 0) next
       key = $2 " " $3
@@ -243,6 +306,7 @@ check_initial_complexity() {
     $1 > 10 {
       path = $0
       sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path)
+      sub(/^\.\//, "", path)
       sub(/:[0-9]+:[0-9]+$/, "", path)
       key = path " " $3
       if (key in inherited && $1 == inherited[key]) {
@@ -254,9 +318,11 @@ check_initial_complexity() {
       }
     }
     END {
-      for (key in inherited) {
-        print "stale initial complexity entry: " key > "/dev/stderr"
-        failed = 1
+      if (require_all == 1) {
+        for (key in inherited) {
+          print "stale initial complexity entry: " key > "/dev/stderr"
+          failed = 1
+        }
       }
       exit failed
     }

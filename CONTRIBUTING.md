@@ -5,6 +5,8 @@ contract. Run the same checks used in CI from a Linux x86-64 checkout.
 
 ```sh
 bazelisk run //tools/hooks:install
+prek run                 # fast pre-commit hooks on staged files
+prek run --all-files     # fast pre-commit hooks across the whole tree
 bazelisk run //:check
 bazelisk test //... //infra/image:image_test
 ```
