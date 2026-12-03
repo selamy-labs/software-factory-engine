@@ -86,6 +86,85 @@ class HostedVerificationTests(unittest.TestCase):
                     {"seq": 3, "request_id": "bff-3", "outcome": "accepted", "grpc_code": "OK", "mode": "PAUSED"},
                 ],
             }
+        if kind == "single_source_failure_correlated":
+            return {
+                "kind": kind,
+                "healthyControl": {
+                    "httpResponses": [{"status": 200, "requestId": "bff-1"}],
+                    "ownerReceipts": [{
+                        "seq": 1,
+                        "request_id": "bff-1",
+                        "outcome": "accepted",
+                        "grpc_code": "OK",
+                        "mode": "PAUSED",
+                        "sources": [
+                            {"repository": "fictional/project", "status": "fictional/project: observed 2026-11-30T00:00:00Z"},
+                            {"repository": "fictional/second", "status": "fictional/second: observed 2026-11-30T00:00:00Z"},
+                        ],
+                        "fake_calls": [
+                            {"repository": "fictional/project", "route": "repos/fictional/project/issues?state=open", "outcome": "ok"},
+                            {"repository": "fictional/second", "route": "repos/fictional/second/issues?state=open", "outcome": "ok"},
+                        ],
+                    }],
+                },
+                "singleSourceFailure": {
+                    "httpResponses": [{"status": 200, "requestId": "bff-1"}],
+                    "ownerReceipts": [{
+                        "seq": 1,
+                        "request_id": "bff-1",
+                        "outcome": "accepted",
+                        "grpc_code": "OK",
+                        "mode": "PAUSED",
+                        "sources": [
+                            {"repository": "fictional/project", "status": "fictional/project: observed 2026-11-30T00:00:01Z"},
+                            {"repository": "fictional/second", "status": "fictional/second: stale — refresh unavailable or incomplete"},
+                        ],
+                        "fake_calls": [
+                            {"repository": "fictional/project", "route": "repos/fictional/project/issues?state=open", "outcome": "ok"},
+                            {"repository": "fictional/second", "route": "repos/fictional/second/issues?state=open", "outcome": "failed", "error": "synthetic source unavailable"},
+                        ],
+                    }],
+                },
+            }
+        if kind == "control_fail_closed_phases":
+            return {
+                "kind": kind,
+                "phases": {
+                    "missing": {
+                        "scene": "film-control-missing",
+                        "control": "missing",
+                        "receiptFile": "missing-receipts.jsonl",
+                        "httpResponses": [{"status": 200, "requestId": "bff-4"}],
+                        "ownerReceipts": [{
+                            "seq": 1, "request_id": "bff-4", "scene": "film-control-missing",
+                            "control": "missing", "outcome": "accepted", "grpc_code": "OK",
+                            "mode": "PAUSED — control unavailable",
+                        }],
+                    },
+                    "malformed": {
+                        "scene": "film-control-malformed",
+                        "control": "malformed",
+                        "receiptFile": "malformed-receipts.jsonl",
+                        "httpResponses": [{"status": 200, "requestId": "bff-4"}],
+                        "ownerReceipts": [{
+                            "seq": 1, "request_id": "bff-4", "scene": "film-control-malformed",
+                            "control": "malformed", "outcome": "accepted", "grpc_code": "OK",
+                            "mode": "PAUSED — control unavailable",
+                        }],
+                    },
+                    "positive_released": {
+                        "scene": "film-released",
+                        "control": "released",
+                        "receiptFile": "released-receipts.jsonl",
+                        "httpResponses": [{"status": 200, "requestId": "bff-4"}],
+                        "ownerReceipts": [{
+                            "seq": 1, "request_id": "bff-4", "scene": "film-released",
+                            "control": "released", "outcome": "accepted", "grpc_code": "OK",
+                            "mode": "RELEASED — board remains read-only",
+                        }],
+                    },
+                },
+            }
         return {
             "kind": "accepted_correlated",
             "httpResponses": [{"status": 200, "requestId": "bff-1"}],
@@ -134,6 +213,35 @@ class HostedVerificationTests(unittest.TestCase):
         comment = (dest / "hosted-evidence-comment.md").read_text(encoding="utf-8")
         self.assertIn("Hosted Operating Board Proof", comment)
         self.assertIn("hosted-11-connection-recovery.mp4", comment)
+        self.assertIn("hosted-14-single-source-failure.mp4", comment)
+        rec14 = next(r for r in manifest["recordings"] if r["scenario"] == "hosted-14-single-source-failure")
+        self.assertEqual(rec14["status"], "implemented")
+        self.assertIn("fictional/second fake failed", rec14["wire_receipt_summary"])
+        self.assertIn("hosted-15-control-missing-malformed.mp4", comment)
+        h15 = next(r for r in manifest["recordings"] if r["scenario"] == "hosted-15-control-missing-malformed")
+        self.assertEqual(h15["status"], "implemented")
+        self.assertIn("missing-receipts.jsonl", h15["wire_receipt_summary"])
+        self.assertIn("malformed-receipts.jsonl", h15["wire_receipt_summary"])
+        self.assertIn("released-receipts.jsonl", h15["wire_receipt_summary"])
+        self.assertTrue((dest / "hosted-15-control-missing-malformed.mp4").is_file())
+        self.assertTrue((dest / "hosted-15-control-missing-malformed.gif").is_file())
+        self.assertTrue((dest / "hosted-15-control-missing-malformed.webm").is_file())
+
+    def test_single_source_failure_rejects_shortcut_or_missing_fake_proof(self):
+        base = self._receipt_for("single_source_failure_correlated")
+        bad_shortcut = dict(base, openGapOwner="specs/002-single-worker-batch-pilot/spec.md")
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", bad_shortcut, "single_source_failure_correlated")
+
+        no_fake_fail = json.loads(json.dumps(base))
+        no_fake_fail["singleSourceFailure"]["ownerReceipts"][0]["fake_calls"][1]["outcome"] = "ok"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", no_fake_fail, "single_source_failure_correlated")
+
+        bad_healthy = json.loads(json.dumps(base))
+        bad_healthy["healthyControl"]["ownerReceipts"][0]["fake_calls"][1]["outcome"] = "failed"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-14-single-source-failure", bad_healthy, "single_source_failure_correlated")
 
     def test_fails_closed_on_missing_scenario_or_leaked_denied_owner_call(self):
         missing = self._build_archive(skip_id="hosted-15-control-missing-malformed")
@@ -144,6 +252,30 @@ class HostedVerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hosted_mod.verify_hosted_archive(leaked, self.root / "bad2", str(self.decoder), str(self.media), "5b2bf197")
 
+
+
+    def test_control_fail_closed_phases_rejects_shared_receipt_or_wrong_mode(self):
+        base = self._receipt_for("control_fail_closed_phases")
+        self.assertIn("malformed-receipts.jsonl", hosted_mod.validate_wire_receipt("hosted-15", base, "control_fail_closed_phases"))
+
+        bad_shortcut = dict(base, openGapOwner="specs/002-single-worker-batch-pilot/spec.md")
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-15", bad_shortcut, "control_fail_closed_phases")
+
+        shared = json.loads(json.dumps(base))
+        shared["phases"]["malformed"]["receiptFile"] = "missing-receipts.jsonl"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-15", shared, "control_fail_closed_phases")
+
+        wrong_mode = json.loads(json.dumps(base))
+        wrong_mode["phases"]["malformed"]["ownerReceipts"][0]["mode"] = "PAUSED"
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-15", wrong_mode, "control_fail_closed_phases")
+
+        missing_phase = json.loads(json.dumps(base))
+        del missing_phase["phases"]["positive_released"]
+        with self.assertRaises(ValueError):
+            hosted_mod.validate_wire_receipt("hosted-15", missing_phase, "control_fail_closed_phases")
 
 if __name__ == "__main__":
     unittest.main()
