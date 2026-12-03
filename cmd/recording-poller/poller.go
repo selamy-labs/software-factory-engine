@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/selamy-labs/software-factory-engine/internal/github"
 )
 
 const (
@@ -345,7 +347,7 @@ func workflowBlobForRef(ctx context.Context, gh *ghClient, owner, repo, path, re
 	if err == nil {
 		return sha, true, nil
 	}
-	if errors.Is(err, errNotFound) {
+	if github.IsStatus(err, http.StatusNotFound) {
 		return "", false, nil
 	}
 	return "", false, err

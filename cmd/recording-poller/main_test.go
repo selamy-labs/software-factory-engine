@@ -686,15 +686,6 @@ func TestObservationAndCommentMetadataEdgeCases(t *testing.T) {
 		t.Fatalf("expected error with malformed metadata: ok=%v err=%v", ok, err)
 	}
 
-	// Off-host pagination Link header must be rejected.
-	client := newGHClient("https://api.github.com", nil, "tok")
-	if _, err := client.nextPageURL(`<https://evil.example.com/repos/a/b/pulls?page=2>; rel="next"`); err == nil {
-		t.Fatal("accepted off-host next link")
-	}
-	if next, err := client.nextPageURL(`<https://api.github.com/repos/a/b/pulls?page=2>; rel="next"`); err != nil || next == "" {
-		t.Fatalf("rejected valid next link: %q %v", next, err)
-	}
-
 	// Mint failure and runJob failure propagate cleanly without leaking tokens.
 	policyFile := filepath.Join(t.TempDir(), "targets.json")
 	if err := os.WriteFile(policyFile, []byte(`{"example-org/repo-a":{"app_slug":"app","workflow_id":1,"artifact":"a","checkout":"head"}}`), 0600); err != nil {
@@ -763,10 +754,10 @@ func TestGitHubClientErrorsAndRunSelectionEdgeCases(t *testing.T) {
 	if _, err := c.workflowBlobSHA(context.Background(), "example-org", "repo", ".github/workflows/ci.yml", "main"); err == nil {
 		t.Fatal("expected HTTP 502 error on blob")
 	}
-	if err := c.getJSON(context.Background(), "no-leading-slash", nil); err == nil {
+	if err := c.rest.GetJSON(context.Background(), c.token, "no-leading-slash", nil); err == nil {
 		t.Fatal("expected invalid path error")
 	}
-	if err := c.getPages(context.Background(), "no-leading-slash", nil); err == nil {
+	if err := c.rest.GetPages(context.Background(), c.token, "no-leading-slash", nil); err == nil {
 		t.Fatal("expected invalid pages path error")
 	}
 	if _, err := c.workflowRuns(context.Background(), "example-org", "repo", 1, testHeadSHA1); err == nil {
@@ -791,10 +782,25 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 		case "/repos/example-org/repo/contents/" + wfPath:
 			return jsonResp(http.StatusOK, `{"type":"dir","path":"`+wfPath+`","sha":"`+testBlobSHA1+`"}`), nil
 		case "/repos/example-org/repo/pulls":
-			if r.URL.Query().Get("page") == "bad-link" {
+			switch r.URL.Query().Get("page") {
+			case "bad-link":
 				resp := jsonResp(http.StatusOK, `[]`)
 				resp.Header.Set("Link", `<https://evil.example.com/next>; rel="next"`)
 				return resp, nil
+			case "bad-url":
+				resp := jsonResp(http.StatusOK, `[]`)
+				resp.Header.Set("Link", `<://bad>; rel="next"`)
+				return resp, nil
+			case "userinfo":
+				resp := jsonResp(http.StatusOK, `[]`)
+				resp.Header.Set("Link", `<https://user@api.github.com/repos/a/b>; rel="next"`)
+				return resp, nil
+			case "ok-1":
+				resp := jsonResp(http.StatusOK, `[]`)
+				resp.Header.Set("Link", `<https://api.github.com/repos/example-org/repo/pulls?page=ok-2>; rel="next"`)
+				return resp, nil
+			case "ok-2":
+				return jsonResp(http.StatusOK, `[]`), nil
 			}
 			return jsonResp(http.StatusOK, `{not-json}`), nil
 		case "/repos/example-org/repo/actions/workflows/1/runs":
@@ -828,20 +834,20 @@ func TestAdditionalCoverageBranches(t *testing.T) {
 	if _, err := badClient.issueComments(context.Background(), "example-org", "repo", 1); err == nil {
 		t.Fatal("expected decode error on comments")
 	}
-	if err := badClient.getJSON(context.Background(), "/long-error", &map[string]any{}); err == nil || len(err.Error()) > 560 {
+	if err := badClient.rest.GetJSON(context.Background(), badClient.token, "/long-error", &map[string]any{}); err == nil || len(err.Error()) > 560 {
 		t.Fatalf("expected truncated error, got %v", err)
 	}
-	if err := badClient.getJSON(context.Background(), "/bad-json", &map[string]any{}); err == nil {
+	if err := badClient.rest.GetJSON(context.Background(), badClient.token, "/bad-json", &map[string]any{}); err == nil {
 		t.Fatal("expected JSON decode error")
 	}
-	if err := badClient.getPages(context.Background(), "/repos/example-org/repo/pulls?page=bad-link", func([]byte) error { return nil }); err == nil {
-		t.Fatal("expected off-host link error")
+	for _, page := range []string{"bad-link", "bad-url", "userinfo"} {
+		if err := badClient.rest.GetPages(context.Background(), badClient.token, "/repos/example-org/repo/pulls?page="+page, func([]byte) error { return nil }); err == nil {
+			t.Fatalf("expected error for %s", page)
+		}
 	}
-	if badClient.underAPIBase("://bad") {
-		t.Fatal("accepted invalid link URL")
-	}
-	if badClient.underAPIBase("https://user@api.github.com/repos/a/b") {
-		t.Fatal("accepted userinfo in link URL")
+	pages := 0
+	if err := badClient.rest.GetPages(context.Background(), badClient.token, "/repos/example-org/repo/pulls?page=ok-1", func([]byte) error { pages++; return nil }); err != nil || pages != 2 {
+		t.Fatalf("expected 2 valid pages, got pages=%d err=%v", pages, err)
 	}
 
 	// Verify runMatchesPR, verifyWorkflowPin, verifyRequiredWorkflows, observationAdvances, gateVersionsAdvance edge cases.
