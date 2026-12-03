@@ -17,12 +17,3 @@ go_test(
     srcs = ["trustedrepo_test.go"],
     embed = [":trustedrepo"],
 )
-
-filegroup(
-    name = "sources",
-    srcs = glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//visibility:public"],
-)

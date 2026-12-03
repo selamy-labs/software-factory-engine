@@ -19,12 +19,3 @@ go_test(
     data = ["procrun.go"],
     embed = [":procrun"],
 )
-
-filegroup(
-    name = "sources",
-    srcs = glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//visibility:public"],
-)

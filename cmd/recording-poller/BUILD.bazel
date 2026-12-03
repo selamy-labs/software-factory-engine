@@ -34,12 +34,3 @@ go_test(
     embed = [":recording_poller_lib"],
     deps = ["//internal/credentials"],
 )
-
-filegroup(
-    name = "sources",
-    srcs = glob(
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ),
-    visibility = ["//visibility:public"],
-)
