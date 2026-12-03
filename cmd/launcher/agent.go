@@ -274,8 +274,6 @@ func agentError(ctx context.Context, err error) error {
 	return infra("agent-start-failed")
 }
 
-const geminiFlashModel = "openrouter/google/gemini-3.8-flash"
-
 func agentVariant(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if strings.Contains(m, "gemini-3.8-flash") || (strings.Contains(m, "gemini") && strings.Contains(m, "flash") && strings.Contains(m, "3.8")) {

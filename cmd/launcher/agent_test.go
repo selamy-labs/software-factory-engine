@@ -385,7 +385,7 @@ func TestOpenCodeBinary_RunArgsWithAttachedFilesAndMessage(t *testing.T) {
 		// Arrange
 		srv, getReqs := startOpenRouterSSEStub(t)
 		workdir, clone, taskPath, feedbackPath, env := setupOpenCodeRealFixture(t, srv.URL)
-		args := opencodeRunArgs(clone, geminiFlashModel, []string{taskPath, feedbackPath}, agentInstructions)
+		args := opencodeRunArgs(clone, "openrouter/google/gemini-3.8-flash", []string{taskPath, feedbackPath}, agentInstructions)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
@@ -409,7 +409,7 @@ func TestOpenCodeBinary_RunArgsWithAttachedFilesAndMessage(t *testing.T) {
 		// Arrange
 		srv, getReqs := startOpenRouterSSEStub(t)
 		workdir, clone, taskPath, feedbackPath, env := setupOpenCodeRealFixture(t, srv.URL)
-		badArgs := []string{"run", "--dir", clone, "--format", "json", "--auto", "--model", geminiFlashModel, "--variant", "high"}
+		badArgs := []string{"run", "--dir", clone, "--format", "json", "--auto", "--model", "openrouter/google/gemini-3.8-flash", "--variant", "high"}
 		badArgs = append(badArgs, agentFileArgs([]string{taskPath, feedbackPath})...)
 		badArgs = append(badArgs, agentInstructions)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
