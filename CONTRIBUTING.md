@@ -13,3 +13,8 @@ Use synthetic fixtures for examples, browser evidence and integration tests.
 Provide credentials, real repository policies and deployment settings outside
 the checkout. Include the current revision and reproduction commands when
 reporting CI evidence.
+
+## Merging
+
+- Squash merge, public repository.
+- Bot-authored, single-commit PRs only.
