@@ -12,6 +12,7 @@ ts_project(
     name = "app",
     srcs = [
         "App.tsx",
+        "PortfolioView.tsx",
         "main.tsx",
         "useBoard.ts",
     ],

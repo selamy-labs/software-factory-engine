@@ -164,7 +164,7 @@ func TestWorkerProjectionAndLinkValidation(t *testing.T) {
 		t.Fatalf("worker=%q absent=%q", worker, absent)
 	}
 	for _, link := range links {
-		if safeLink(link, "fictional/project") != "" {
+		if SafeLink(link, "fictional/project") != "" {
 			t.Fatalf("unapproved link accepted %q", link)
 		}
 	}

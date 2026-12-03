@@ -233,6 +233,7 @@ func TestGRPCBackedClientForwardsAuthAndServesView(t *testing.T) {
 		Columns: []*factoryv1.BoardColumn{
 			{Title: "Up next"}, {Title: "Building"}, {Title: "Review / CI"}, {Title: "Done today"},
 		},
+		Projects: []*factoryv1.BoardProject{{Key: "fictional/project", Title: "Sample Portfolio"}},
 	}}
 	grpcClient, _ := startFakeGRPCBoard(t, fake)
 	server := httptest.NewUnstartedServer(nil)
@@ -252,7 +253,7 @@ func TestGRPCBackedClientForwardsAuthAndServesView(t *testing.T) {
 	if connect.CodeOf(unauthErr) != connect.CodeUnauthenticated {
 		t.Fatalf("unauthenticated error=%v", unauthErr)
 	}
-	if err != nil || response.GetView().GetMode() != "PAUSED" || len(response.GetView().GetColumns()) != 4 {
+	if err != nil || response.GetView().GetMode() != "PAUSED" || len(response.GetView().GetColumns()) != 4 || len(response.GetView().GetProjects()) != 1 {
 		t.Fatalf("response=%v err=%v", response, err)
 	}
 	fake.mu.Lock()

@@ -29,6 +29,7 @@ var hostedScenes = map[string]sceneSpec{
 	"film-multi-repo":            {control: "paused"},
 	"hosted-cross-repo":          {control: "paused"},
 	"hosted-safe-links":          {control: "paused"},
+	"hosted-story-portfolio":     {control: "paused"},
 	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second"},
 	"film-control-missing":       {control: "missing"},
 	"film-control-malformed":     {control: "malformed"},
@@ -51,7 +52,7 @@ func buildSceneSnapshot(scene string, now time.Time) (*factoryv1.BoardSnapshot, 
 	switch scene {
 	case "":
 		return defaultXSSSnapshot(), false, nil
-	case "film-populated", "film-released", "film-control-missing", "film-control-malformed":
+	case "film-populated", "film-released", "film-control-missing", "film-control-malformed", "hosted-story-portfolio":
 		return filmPopulatedSnapshot(now), released, nil
 	case "film-stale":
 		return filmStaleSnapshot(now), false, nil

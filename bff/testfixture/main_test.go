@@ -335,3 +335,85 @@ func TestHostedScenesWireReceiptsOutageAndRestartPersistence(t *testing.T) {
 		t.Fatalf("restarted mode=%q err=%v (expected persisted PAUSED)", r2.GetView().GetMode(), err)
 	}
 }
+
+func TestStoryPortfolioSceneModelsEpicsTasksPRsAndStaleProof(t *testing.T) {
+	ctx := context.Background()
+	receiptFile := filepath.Join(t.TempDir(), "portfolio.jsonl")
+	opts := fixtureOptions{scene: "hosted-story-portfolio", receiptLog: receiptFile}
+	service, token, cleanup, err := openFixtureServiceWithOptions(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	conn, stopGRPC, err := startGRPCBackendWithOptions(service, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopGRPC()
+
+	reqCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token, "x-request-id", "bff-portfolio-1")
+	resp, err := factoryv1.NewBoardServiceClient(conn).InspectBoard(reqCtx, &factoryv1.InspectBoardRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := resp.GetView().GetProjects()
+	if len(projects) != 1 || len(projects[0].GetEpics()) != 1 || len(projects[0].GetEpics()[0].GetStories()) != 3 {
+		t.Fatalf("unexpected portfolio shape: %+v", projects)
+	}
+	stories := projects[0].GetEpics()[0].GetStories()
+	if len(stories[0].GetTasks()) != 2 || len(stories[0].GetPullRequests()) != 2 {
+		t.Fatalf("expected tasks and ordered PRs on first story, got %+v", stories[0])
+	}
+	if stories[0].GetPullRequests()[0].GetOrder() != 1 || stories[0].GetPullRequests()[1].GetOrder() != 2 || stories[0].GetProof().GetStale() {
+		t.Fatalf("unexpected PR order or proof freshness: %+v", stories[0])
+	}
+	missing := stories[1]
+	if !missing.GetQueued() || len(missing.GetPullRequests()) != 0 || missing.GetProof() != nil || len(missing.GetStillNeeded()) < 2 {
+		t.Fatalf("missing story must expose missing stack and missing proof: %+v", missing)
+	}
+	stale := stories[2]
+	if !stale.GetQueued() || !stale.GetProof().GetStale() || len(stale.GetStillNeeded()) < 2 {
+		t.Fatalf("stale story must expose stale old-head proof and what is needed: %+v", stale)
+	}
+	rawReceipts, readErr := os.ReadFile(receiptFile)
+	if readErr != nil || !strings.Contains(string(rawReceipts), `"projects":1`) {
+		t.Fatalf("expected projects count in wire receipt: %q err=%v", string(rawReceipts), readErr)
+	}
+}
+
+func TestPortfolioSanitizesUnsafeLinksAndNilProof(t *testing.T) {
+	dirty := []*factoryv1.BoardProject{{
+		Key: "fictional/project",
+		Url: "javascript:alert(1)",
+		Epics: []*factoryv1.BoardEpic{{
+			Key: "epic/2",
+			Url: "https://evil.invalid/fictional/project/issues/2",
+			Stories: []*factoryv1.BoardStory{
+				{
+					Key:   "story/1",
+					Url:   "https://github.com/other/project/issues/1",
+					Tasks: []*factoryv1.BoardTask{{Key: "t1", Url: "https://user@github.com/fictional/project/issues/1"}},
+					PullRequests: []*factoryv1.BoardPullRequest{{
+						Order: 1,
+						Url:   "https://github.com/fictional/project/pull/204?secret=1",
+					}},
+					Proof: &factoryv1.BoardProof{
+						ExpectedHeadSha: "bbbb",
+						TestedRevision:  "aaaa",
+						CiRun:           "https://evil.invalid/run/1",
+					},
+				},
+				{Key: "story/2"},
+			},
+		}},
+	}}
+	clean := sanitizeProjects(dirty)
+	s0 := clean[0].GetEpics()[0].GetStories()[0]
+	if clean[0].GetUrl() != "" || clean[0].GetEpics()[0].GetUrl() != "" || s0.GetUrl() != "" ||
+		s0.GetTasks()[0].GetUrl() != "" || s0.GetPullRequests()[0].GetUrl() != "" ||
+		s0.GetProof().GetCiRun() != "" || !s0.GetProof().GetStale() {
+		t.Fatalf("unsafe links or stale detection failed: %+v", clean)
+	}
+	attachSceneProjects(nil, clean)
+	attachSceneProjects(&factoryv1.BoardView{}, nil)
+}
