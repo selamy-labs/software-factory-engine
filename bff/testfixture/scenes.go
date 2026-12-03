@@ -134,6 +134,10 @@ func hostedSafeLinksSnapshot(now time.Time) *factoryv1.BoardSnapshot {
 	}
 }
 
+// syntheticBoardAPI simulates the GitHub REST and GraphQL API for the
+// credentialless public fixture using static responses instead of live GitHub
+// calls or full board.API route coverage.
+// Tracked in https://github.com/selamy-labs/software-factory-engine/issues/32.
 type syntheticBoardAPI struct {
 	failRepo string
 	pass     atomic.Int64

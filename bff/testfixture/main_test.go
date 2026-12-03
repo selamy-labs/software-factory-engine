@@ -54,6 +54,55 @@ func TestFixtureSourceCannotProduceLiveObservations(t *testing.T) {
 	}
 }
 
+func TestSyntheticBoardAPISimulatesGitHubRoutesAndFailsUnexpectedRoutes(t *testing.T) {
+	ctx := context.Background()
+	api := &syntheticBoardAPI{failRepo: "fictional/second"}
+
+	var issues []struct {
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := api.Get(ctx, "repos/fictional/project/issues?state=open", &issues); err != nil {
+		t.Fatalf("issues route failed: %v", err)
+	}
+	if len(issues) != 1 || issues[0].Number != 101 || issues[0].HTMLURL != "https://github.com/fictional/project/issues/101" {
+		t.Fatalf("unexpected issues payload: %+v", issues)
+	}
+
+	api.pass.Add(1)
+	var pulls []struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		State  string `json:"state"`
+	}
+	if err := api.Get(ctx, "repos/fictional/project/pulls?state=open", &pulls); err != nil {
+		t.Fatalf("pulls route failed: %v", err)
+	}
+	if len(pulls) != 1 || pulls[0].Number != 204 || pulls[0].State != "open" || !strings.Contains(pulls[0].Title, "recovered refresh pass 1") {
+		t.Fatalf("unexpected pulls payload: %+v", pulls)
+	}
+
+	var search struct {
+		TotalCount int `json:"total_count"`
+	}
+	if err := api.Get(ctx, "search/issues?q=repo:fictional/project", &search); err != nil || search.TotalCount != 0 {
+		t.Fatalf("search route got %+v err=%v", search, err)
+	}
+
+	var gql map[string]any
+	if err := api.Get(ctx, "graphql?query=test", &gql); err != nil || gql["data"] == nil {
+		t.Fatalf("graphql route got %+v err=%v", gql, err)
+	}
+
+	if err := api.Get(ctx, "repos/fictional/second/issues?state=open", &issues); err == nil || !strings.Contains(err.Error(), "synthetic source unavailable") {
+		t.Fatalf("expected failRepo error, got %v", err)
+	}
+	if err := api.Get(ctx, "repos/fictional/project/commits/main", &gql); err == nil || !strings.Contains(err.Error(), "unexpected synthetic board route") {
+		t.Fatalf("expected unexpected route error, got %v", err)
+	}
+}
+
 func TestGRPCBackendEnforcesOperatorAuthAndServesView(t *testing.T) {
 	// Arrange
 	ctx := context.Background()
