@@ -37,6 +37,21 @@ sh_test(
     ],
 )
 
+sh_test(
+    name = "parity_regression_test",
+    size = "small",
+    srcs = ["parity_regression_test.sh"],
+    data = [
+        "parity_test.sh",
+        "run.sh",
+        "//:.pre-commit-config.yaml",
+        "//:.prek-version",
+        "//:ci_workflow",
+        "//:multitool.lock.json",
+        "//tools/quality:check.sh",
+    ],
+)
+
 # Timing: runs each stage over the whole tree and reports wall time against
 # the budgets (pre-commit < 10 s, pre-push < 2 min). Advisory; the number is
 # evidence for the spec, not a gate.

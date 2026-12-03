@@ -21,7 +21,7 @@ fail() {
   exit 1
 }
 
-mapfile -t repos < <(grep -E '^\s*-\s*repo:' "$config" | sed -E 's/^\s*-\s*repo:\s*//')
+mapfile -t repos < <(grep -E '^[[:space:]]*-[[:space:]]*repo:' "$config" | sed -E 's/^[[:space:]]*-[[:space:]]*repo:[[:space:]]*//')
 [ ${#repos[@]} -gt 0 ] || fail "no repos parsed from $config"
 for r in "${repos[@]}"; do
   case "$r" in
@@ -32,12 +32,12 @@ done
 
 while IFS= read -r lang; do
   [ "$lang" = "system" ] || fail "local hook must use language: system, got: $lang"
-done < <(grep -E '^\s+language:' "$config" | sed -E 's/^\s+language:\s*//')
+done < <(grep -E '^[[:space:]]+language:' "$config" | sed -E 's/^[[:space:]]+language:[[:space:]]*//')
 
 if awk '
-  /^\s*-\s*id:\s*complexity\b/ { in_complexity=1; next }
-  /^\s*-\s*id:/ { in_complexity=0 }
-  in_complexity && /^\s*pass_filenames:\s*false\b/ { found=1 }
+  /^[[:space:]]*-[[:space:]]*id:[[:space:]]*complexity([[:space:]]|#|$)/ { in_complexity=1; next }
+  /^[[:space:]]*-[[:space:]]*(id|repo):/ { in_complexity=0 }
+  in_complexity && /^[[:space:]]*pass_filenames:[[:space:]]*false([[:space:]]|#|$)/ { found=1 }
   END { exit !found }
 ' "$config"; then
   fail "complexity hook must not set pass_filenames: false"
@@ -45,20 +45,20 @@ fi
 
 pinned_prek=$(tr -d '[:space:]' <"$prek_version_file")
 [ -n "$pinned_prek" ] || fail "$prek_version_file is empty"
-grep -qE "^minimum_prek_version:\s*\"${pinned_prek}\"" "$config" || fail "minimum_prek_version in $config does not match $pinned_prek"
+grep -qE "^minimum_prek_version:[[:space:]]*\"${pinned_prek}\"" "$config" || fail "minimum_prek_version in $config does not match $pinned_prek"
 grep -q "prek/releases/download/v${pinned_prek}/" "$multitool_lock" || fail "$multitool_lock does not pin prek v${pinned_prek}"
 lock_sha=$(awk '
   /"prek":/ { in_prek=1 }
   in_prek && /"sha256":/ { gsub(/[",]/, "", $2); print $2; exit }
 ' "$multitool_lock")
 [ -n "$lock_sha" ] || fail "could not read prek sha256 from $multitool_lock"
-grep -qE "PREK_VERSION:\s*\"${pinned_prek}\"" "$workflow" || fail "CI PREK_VERSION does not match $pinned_prek"
-grep -qE "PREK_SHA256:\s*\"${lock_sha}\"" "$workflow" || fail "CI PREK_SHA256 does not match $lock_sha"
+grep -qE "PREK_VERSION:[[:space:]]*\"${pinned_prek}\"" "$workflow" || fail "CI PREK_VERSION does not match $pinned_prek"
+grep -qE "PREK_SHA256:[[:space:]]*\"${lock_sha}\"" "$workflow" || fail "CI PREK_SHA256 does not match $lock_sha"
 
 mapfile -t catalogue_gates < <(sed -n '/^catalogue() {/,/^EOF/p' "$catalogue" | awk 'NF >= 3 && $2 ~ /^(pre-commit|pre-push|ci-only)$/ {print $1 " " $2}')
 [ ${#catalogue_gates[@]} -gt 0 ] || fail "no gates parsed from $catalogue"
 
-mapfile -t entries < <(grep -E '^\s+entry:' "$config" | sed -E 's/^\s+entry:\s*//')
+mapfile -t entries < <(grep -E '^[[:space:]]+entry:' "$config" | sed -E 's/^[[:space:]]+entry:[[:space:]]*//')
 [ ${#entries[@]} -gt 0 ] || fail "no hook entries parsed from $config"
 
 declare -A hooked=()
