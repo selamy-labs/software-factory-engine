@@ -560,6 +560,103 @@ func TestFixtureConsumerObservesProviderDelayCancellationAndRateLimiting(t *test
 	}
 }
 
+func TestRefreshAndSetupTimeoutsScaleWithGitHubDelay(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		opts        fixtureOptions
+		wantRefresh time.Duration
+		wantSetup   time.Duration
+	}{
+		{
+			name:        "default delay uses base timeouts",
+			opts:        fixtureOptions{scene: "film-rate-limited"},
+			wantRefresh: 2 * time.Second,
+			wantSetup:   7 * time.Second,
+		},
+		{
+			name:        "non-refresh scene keeps base setup timeout",
+			opts:        fixtureOptions{scene: "film-populated", githubDelay: 2 * time.Second},
+			wantRefresh: 10 * time.Second,
+			wantSetup:   5 * time.Second,
+		},
+		{
+			name:        "initial-refresh scene scales both timeouts",
+			opts:        fixtureOptions{scene: "film-single-source-failure", githubDelay: 600 * time.Millisecond},
+			wantRefresh: 2*time.Second + 8*600*time.Millisecond,
+			wantSetup:   7*time.Second + 8*600*time.Millisecond,
+		},
+		{
+			name:        "extreme delay clamps without overflow",
+			opts:        fixtureOptions{scene: "film-rate-limited", githubDelay: 24 * time.Hour},
+			wantRefresh: maxRefreshTimeout,
+			wantSetup:   defaultSetupTimeout + maxRefreshTimeout,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := refreshPassTimeout(tc.opts); got != tc.wantRefresh {
+				t.Fatalf("refreshPassTimeout=%s want %s", got, tc.wantRefresh)
+			}
+			if got := setupTimeout(tc.opts); got != tc.wantSetup {
+				t.Fatalf("setupTimeout=%s want %s", got, tc.wantSetup)
+			}
+		})
+	}
+}
+
+func TestInitialRefreshScenesStartWithSlowGitHubDelay(t *testing.T) {
+	for _, scene := range []string{"film-rate-limited", "film-single-source-failure"} {
+		scene := scene
+		t.Run(scene, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			pr, pw := io.Pipe()
+			var stderr bytes.Buffer
+			exitCh := make(chan int, 1)
+			// Five simulated calls at 550ms (~2.75s) exceed the prior fixed 2s pass deadline.
+			go func() {
+				exitCh <- realMain(ctx, []string{"--scene", scene, "--github-delay", "550ms"}, pw, &stderr)
+				_ = pw.Close()
+			}()
+
+			line, err := bufio.NewReader(pr).ReadString('\n')
+			if err != nil {
+				cancel()
+				t.Fatalf("readiness failed for %s: %v stderr=%q", scene, err, stderr.String())
+			}
+			var announced map[string]string
+			if err := json.Unmarshal([]byte(line), &announced); err != nil {
+				cancel()
+				t.Fatalf("invalid readiness %q: %v", line, err)
+			}
+
+			req, err := http.NewRequest(http.MethodPost, announced["origin"]+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+announced["token"])
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "fictional/project: observed") || !strings.Contains(string(body), "fictional/second: stale — refresh unavailable or incomplete") {
+				cancel()
+				t.Fatalf("unexpected board response status=%d body=%q", resp.StatusCode, string(body))
+			}
+
+			cancel()
+			if code := <-exitCh; code != 0 {
+				t.Fatalf("fixture exited %d stderr=%q", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestDefaultFixtureServesEmbeddedAssetsAndActionableErrors(t *testing.T) {
 	// Missing optional flags must start cleanly with embedded assets and documented defaults.
 	ctx, cancel := context.WithCancel(context.Background())

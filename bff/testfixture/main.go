@@ -229,12 +229,38 @@ func applyFixtureControl(ctx context.Context, state store.Store, service *core.S
 	}
 }
 
-func runSingleRefreshPass(ctx context.Context, state store.Store, service *core.Service) error {
+const (
+	defaultRefreshTimeout = 2 * time.Second
+	maxRefreshTimeout     = 70 * time.Second
+	defaultSetupTimeout   = 5 * time.Second
+	maxCallsPerRepo       = 4
+)
+
+func refreshPassTimeout(opts fixtureOptions) time.Duration {
+	if opts.githubDelay <= 0 {
+		return defaultRefreshTimeout
+	}
+	maxCalls := time.Duration(len(fixtureRepositories(opts.scene)) * maxCallsPerRepo)
+	if opts.githubDelay >= (maxRefreshTimeout-defaultRefreshTimeout)/maxCalls {
+		return maxRefreshTimeout
+	}
+	return defaultRefreshTimeout + maxCalls*opts.githubDelay
+}
+
+func setupTimeout(opts fixtureOptions) time.Duration {
+	spec, err := sceneSpecFor(opts.scene)
+	if err != nil || !spec.initialRefresh {
+		return defaultSetupTimeout
+	}
+	return defaultSetupTimeout + refreshPassTimeout(opts)
+}
+
+func runSingleRefreshPass(ctx context.Context, state store.Store, service *core.Service, timeout time.Duration) error {
 	_, beforeGen, err := state.Get(ctx, "operating/board-snapshot")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	passCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	passCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -309,7 +335,7 @@ func openFixtureSession(ctx context.Context, opts fixtureOptions) (*core.Service
 		}
 	}
 	if spec.initialRefresh {
-		if err := runSingleRefreshPass(ctx, state, service); err != nil {
+		if err := runSingleRefreshPass(ctx, state, service, refreshPassTimeout(opts)); err != nil {
 			cleanup()
 			return nil, "", nil, nil, nil, err
 		}
@@ -468,7 +494,7 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 	if err != nil {
 		return err
 	}
-	setupCtx, cancelSetup := context.WithTimeout(context.Background(), 5*time.Second)
+	setupCtx, cancelSetup := context.WithTimeout(context.Background(), setupTimeout(opts))
 	defer cancelSetup()
 	service, token, cleanup, state, api, err := openFixtureSession(setupCtx, opts)
 	if err != nil {
@@ -481,7 +507,7 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 		outageCall: opts.outageCall,
 		onRecover: func() {
 			api.pass.Add(1)
-			_ = runSingleRefreshPass(context.Background(), state, service)
+			_ = runSingleRefreshPass(ctx, state, service, refreshPassTimeout(opts))
 		},
 	}
 	conn, stopGRPC, err := startGRPCBackendWithServer(service, backend)
