@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/selamy-labs/software-factory-engine/bff"
@@ -42,6 +43,9 @@ func realMain(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func run(ctx context.Context, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("--config /absolute/path/to/board.json is required for private operation; for a credentialless run use bazelisk run //bff/testfixture or bazelisk test //web/e2e:board_e2e_test //web/e2e:hosted_story_test")
+	}
 	cfg, err := board.LoadConfig(path)
 	if err != nil {
 		return err
