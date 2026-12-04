@@ -103,6 +103,98 @@ func TestSyntheticBoardAPISimulatesGitHubRoutesAndFailsUnexpectedRoutes(t *testi
 	}
 }
 
+func TestSyntheticBoardAPISimulatesDelaysCancellationAndRateLimiting(t *testing.T) {
+	// Pre-canceled context fails immediately without returning static data.
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	var issues []map[string]any
+	if err := (&syntheticBoardAPI{}).Get(canceledCtx, "repos/fictional/project/issues?state=open", &issues); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on pre-canceled call, got %v", err)
+	}
+
+	// Provider delay completes when context remains active and cancels mid-flight when deadline expires.
+	delayedAPI := &syntheticBoardAPI{delay: 20 * time.Millisecond}
+	start := time.Now()
+	if err := delayedAPI.Get(context.Background(), "repos/fictional/project/issues?state=open", &issues); err != nil {
+		t.Fatalf("delayed Get failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond {
+		t.Fatalf("expected simulated provider delay >= 15ms, got %s", elapsed)
+	}
+
+	slowAPI := &syntheticBoardAPI{delay: 500 * time.Millisecond}
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	if err := slowAPI.Get(shortCtx, "repos/fictional/project/issues?state=open", &issues); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded during provider delay, got %v", err)
+	}
+
+	// Per-repo rate limiting and stateful quota exhaustion/reset.
+	repoLimited := &syntheticBoardAPI{rateLimitRepo: "fictional/second"}
+	err := repoLimited.Get(context.Background(), "repos/fictional/second/issues?state=open", &issues)
+	if !errors.Is(err, errGitHubRateLimited) || !strings.Contains(err.Error(), "HTTP 429") {
+		t.Fatalf("expected HTTP 429 rate-limit error for fictional/second, got %v", err)
+	}
+	if err := repoLimited.Get(context.Background(), "repos/fictional/project/issues?state=open", &issues); err != nil {
+		t.Fatalf("expected unaffected repo to succeed, got %v", err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		quota       int64
+		reset       time.Duration
+		wantInitial string
+		step        time.Duration
+		wantMid     string
+		recoverStep time.Duration
+	}{
+		{
+			name:        "default zero reset window uses 30s retry window",
+			quota:       2,
+			wantInitial: "retry_after=30s",
+			step:        10 * time.Second,
+			wantMid:     "retry_after=20s",
+			recoverStep: 20 * time.Second,
+		},
+		{
+			name:        "explicit reset window overrides default",
+			quota:       1,
+			reset:       5 * time.Second,
+			wantInitial: "retry_after=5s",
+			step:        2 * time.Second,
+			wantMid:     "retry_after=3s",
+			recoverStep: 3 * time.Second,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+			quotaAPI := &syntheticBoardAPI{
+				rateLimitAfter: tc.quota,
+				rateLimitReset: tc.reset,
+				now:            func() time.Time { return now },
+			}
+			for i := int64(0); i < tc.quota; i++ {
+				if err := quotaAPI.Get(context.Background(), "repos/fictional/project/issues?state=open", &issues); err != nil {
+					t.Fatalf("call %d within quota failed: %v", i+1, err)
+				}
+			}
+			err := quotaAPI.Get(context.Background(), "repos/fictional/project/pulls?state=open", &issues)
+			if !errors.Is(err, errGitHubRateLimited) || !strings.Contains(err.Error(), tc.wantInitial) {
+				t.Fatalf("expected quota rate limit error (%s), got %v", tc.wantInitial, err)
+			}
+			now = now.Add(tc.step)
+			err = quotaAPI.Get(context.Background(), "repos/fictional/project/pulls?state=open", &issues)
+			if !errors.Is(err, errGitHubRateLimited) || !strings.Contains(err.Error(), tc.wantMid) {
+				t.Fatalf("expected remaining %s before window reset, got %v", tc.wantMid, err)
+			}
+			now = now.Add(tc.recoverStep)
+			if err := quotaAPI.Get(context.Background(), "repos/fictional/project/pulls?state=open", &issues); err != nil {
+				t.Fatalf("expected quota reset after retry window, got %v", err)
+			}
+		})
+	}
+}
+
 func TestGRPCBackendEnforcesOperatorAuthAndServesView(t *testing.T) {
 	// Arrange
 	ctx := context.Background()
@@ -241,11 +333,14 @@ func TestGRPCBackendRejectsNilServiceAndRunCancellation(t *testing.T) {
 	badSceneCode := realMain(ctx, []string{"--assets", assets, "--scene", "unknown"}, &readiness, &stderr)
 	badListenCode := realMain(ctx, []string{"--assets", assets, "--listen", "0.0.0.0:9090"}, &readiness, &stderr)
 	badOutageCode := realMain(ctx, []string{"--assets", assets, "--outage-call", "-1"}, &readiness, &stderr)
+	badDelayCode := realMain(ctx, []string{"--assets", assets, "--github-delay", "-1s"}, &readiness, &stderr)
+	badRateCode := realMain(ctx, []string{"--assets", assets, "--github-rate-limit-after", "-1"}, &readiness, &stderr)
+	badResetCode := realMain(ctx, []string{"--assets", assets, "--github-rate-limit-reset", "-1s"}, &readiness, &stderr)
 	okCode := realMain(ctx, []string{"--assets", assets, "--listen", "127.0.0.1:0"}, &readiness, &stderr)
 
 	// Assert
-	if badCode != 2 || badSceneCode != 1 || badListenCode != 1 || badOutageCode != 1 || okCode != 0 {
-		t.Fatalf("badCode=%d badSceneCode=%d badListenCode=%d badOutageCode=%d okCode=%d stderr=%q", badCode, badSceneCode, badListenCode, badOutageCode, okCode, stderr.String())
+	if badCode != 2 || badSceneCode != 1 || badListenCode != 1 || badOutageCode != 1 || badDelayCode != 1 || badRateCode != 1 || badResetCode != 1 || okCode != 0 {
+		t.Fatalf("badCode=%d badSceneCode=%d badListenCode=%d badOutageCode=%d badDelayCode=%d badRateCode=%d badResetCode=%d okCode=%d stderr=%q", badCode, badSceneCode, badListenCode, badOutageCode, badDelayCode, badRateCode, badResetCode, okCode, stderr.String())
 	}
 	var announced map[string]string
 	if decodeErr := json.Unmarshal(readiness.Bytes(), &announced); decodeErr != nil || !strings.HasPrefix(announced["origin"], "http://127.0.0.1:") || len(announced["token"]) != 64 {
@@ -298,6 +393,7 @@ func TestHostedScenesWireReceiptsOutageAndRestartPersistence(t *testing.T) {
 		{"hosted-cross-repo", "PAUSED", "unavailable — no observation", false},
 		{"hosted-safe-links", "PAUSED", "fictional/project: observed", false},
 		{"film-single-source-failure", "PAUSED", "fictional/second: stale — refresh unavailable or incomplete", false},
+		{"film-rate-limited", "PAUSED", "fictional/second: stale — refresh unavailable or incomplete", false},
 		{"film-control-missing", "PAUSED — control unavailable", "fictional/project: observed", true},
 		{"film-control-malformed", "PAUSED — control unavailable", "fictional/project: observed", false},
 	} {
@@ -386,6 +482,81 @@ func TestHostedScenesWireReceiptsOutageAndRestartPersistence(t *testing.T) {
 	)
 	if err != nil || r2.GetView().GetMode() != "PAUSED" {
 		t.Fatalf("restarted mode=%q err=%v (expected persisted PAUSED)", r2.GetView().GetMode(), err)
+	}
+}
+
+func TestFixtureConsumerObservesProviderDelayCancellationAndRateLimiting(t *testing.T) {
+	// Timeout during initial refresh cancels slow simulated GitHub calls cleanly.
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	if _, _, _, _, _, err := openFixtureSession(shortCtx, fixtureOptions{
+		scene:       "film-rate-limited",
+		githubDelay: 500 * time.Millisecond,
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected initial refresh deadline exceeded with slow provider, got %v", err)
+	}
+
+	// Rate-limit exhaustion during recovery refresh marks source stale for BFF consumers.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	var stderr bytes.Buffer
+	exitCh := make(chan int, 1)
+	go func() {
+		exitCh <- realMain(ctx, []string{
+			"--scene", "film-populated",
+			"--outage-call", "2",
+			"--github-delay", "5ms",
+			"--github-rate-limit-after", "2",
+		}, pw, &stderr)
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("readiness failed: %v stderr=%q", err, stderr.String())
+	}
+	var announced map[string]string
+	if err := json.Unmarshal([]byte(line), &announced); err != nil {
+		cancel()
+		t.Fatalf("invalid readiness %q: %v", line, err)
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	callBoard := func() (int, string) {
+		req, reqErr := http.NewRequest(http.MethodPost, announced["origin"]+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+announced["token"])
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			t.Fatal(doErr)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	if statusCode, _ := callBoard(); statusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("call 1 status=%d want 200", statusCode)
+	}
+	if statusCode, _ := callBoard(); statusCode != http.StatusServiceUnavailable {
+		cancel()
+		t.Fatalf("call 2 outage status=%d want 503", statusCode)
+	}
+	statusCode, body := callBoard()
+	if statusCode != http.StatusOK || !strings.Contains(body, "stale — refresh unavailable or incomplete") {
+		cancel()
+		t.Fatalf("call 3 status=%d body=%q (expected stale source after rate-limited refresh)", statusCode, body)
+	}
+
+	cancel()
+	if code := <-exitCh; code != 0 {
+		t.Fatalf("fixture exited %d stderr=%q", code, stderr.String())
 	}
 }
 

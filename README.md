@@ -31,11 +31,14 @@ ephemeral access credential. Documented defaults when optional flags are
 omitted:
 
 - `--assets`: embedded `//web/app:dist` React operating board bundle
-- `--scene`: `""` (default paused synthetic fixture; use `--scene=film-populated`, `film-released`, `film-stale`, `film-multi-repo`, `hosted-cross-repo`, `hosted-safe-links`, `film-single-source-failure`, `film-control-missing`, or `film-control-malformed` for other profiles)
+- `--scene`: `""` (default paused synthetic fixture; use `--scene=film-populated`, `film-released`, `film-stale`, `film-multi-repo`, `hosted-cross-repo`, `hosted-safe-links`, `film-single-source-failure`, `film-rate-limited`, `film-control-missing`, or `film-control-malformed` for other profiles)
 - `--listen`: `127.0.0.1:0` (ephemeral loopback port)
 - `--state-dir`: empty (ephemeral in-memory store; supply a path for restart persistence)
 - `--receipt-log`: empty (disabled; supply a JSONL path to record wire receipts)
 - `--outage-call`: `0` (disabled; supply a 1-based RPC index to inject transient gRPC `Unavailable`)
+- `--github-delay`: `0s` (simulated per-call GitHub API latency, respecting context cancellation)
+- `--github-rate-limit-after`: `0` (unlimited; supply a positive call quota before simulated GitHub HTTP 429 rate-limit errors)
+- `--github-rate-limit-reset`: `0s` (simulated GitHub rate-limit reset window after quota exhaustion; `0s` uses the default `30s` retry window)
 
 To run the synthetic browser journey through the real BFF with a local
 gRPC owner, run:

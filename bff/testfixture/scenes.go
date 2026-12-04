@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,7 @@ type sceneSpec struct {
 	control        string
 	initialRefresh bool
 	failRepo       string
+	rateLimitRepo  string
 }
 
 var hostedScenes = map[string]sceneSpec{
@@ -31,6 +33,7 @@ var hostedScenes = map[string]sceneSpec{
 	"hosted-cross-repo":          {control: "paused"},
 	"hosted-safe-links":          {control: "paused"},
 	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second"},
+	"film-rate-limited":          {control: "paused", initialRefresh: true, rateLimitRepo: "fictional/second"},
 	"film-control-missing":       {control: "missing"},
 	"film-control-malformed":     {control: "malformed"},
 }
@@ -77,7 +80,7 @@ func buildSceneSnapshot(scene string, now time.Time) (*factoryv1.BoardSnapshot, 
 		return hostedCrossRepoSnapshot(now), false, nil
 	case "hosted-safe-links":
 		return hostedSafeLinksSnapshot(now), false, nil
-	case "film-single-source-failure":
+	case "film-single-source-failure", "film-rate-limited":
 		return filmMultiRepoSnapshot(now), false, nil
 	default:
 		return nil, false, fmt.Errorf("testfixture: unknown scene %q", scene)
@@ -134,18 +137,54 @@ func hostedSafeLinksSnapshot(now time.Time) *factoryv1.BoardSnapshot {
 	}
 }
 
-// syntheticBoardAPI simulates the GitHub REST and GraphQL API for the
-// credentialless public fixture using static responses instead of live GitHub
-// calls or full board.API route coverage.
-// Tracked in https://github.com/selamy-labs/software-factory-engine/issues/32.
-type syntheticBoardAPI struct {
-	failRepo string
-	pass     atomic.Int64
+const (
+	defaultGitHubRateLimit      = 60
+	defaultGitHubRetryAfter     = 30 * time.Second
+	defaultSyntheticSourceError = "synthetic source unavailable"
+)
+
+var errGitHubRateLimited = errors.New("github: API rate limit exceeded")
+
+type gitHubRateLimitError struct {
+	Route      string
+	Limit      int64
+	Remaining  int64
+	RetryAfter time.Duration
 }
 
-func (s *syntheticBoardAPI) Get(_ context.Context, route string, out any) error {
-	if s.failRepo != "" && strings.Contains(route, s.failRepo) {
-		return errors.New("synthetic source unavailable")
+func (e *gitHubRateLimitError) Error() string {
+	return fmt.Sprintf("github HTTP 429 rate limit exceeded on %s (limit=%d remaining=%d retry_after=%s)", e.Route, e.Limit, e.Remaining, e.RetryAfter)
+}
+
+func (e *gitHubRateLimitError) Unwrap() error {
+	return errGitHubRateLimited
+}
+
+// syntheticBoardAPI simulates the GitHub REST and GraphQL API for the
+// credentialless public fixture, including configurable provider delays,
+// context cancellation, rate-limit exhaustion/recovery, and per-repo failures,
+// instead of live GitHub calls or full board.API route coverage.
+// Tracked in https://github.com/selamy-labs/software-factory-engine/issues/32.
+type syntheticBoardAPI struct {
+	failRepo       string
+	rateLimitRepo  string
+	delay          time.Duration
+	rateLimitAfter int64
+	rateLimitReset time.Duration
+	now            func() time.Time
+
+	pass  atomic.Int64
+	mu    sync.Mutex
+	calls int64
+	reset time.Time
+}
+
+func (s *syntheticBoardAPI) Get(ctx context.Context, route string, out any) error {
+	if err := s.waitForProviderDelay(ctx); err != nil {
+		return err
+	}
+	if err := s.checkFailure(route); err != nil {
+		return err
 	}
 	payload := s.responseFor(route)
 	if payload == "" {
@@ -154,17 +193,114 @@ func (s *syntheticBoardAPI) Get(_ context.Context, route string, out any) error 
 	return json.Unmarshal([]byte(payload), out)
 }
 
+func (s *syntheticBoardAPI) waitForProviderDelay(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *syntheticBoardAPI) checkFailure(route string) error {
+	if s.failRepo != "" && strings.Contains(route, s.failRepo) {
+		return errors.New(defaultSyntheticSourceError)
+	}
+	if s.rateLimitRepo != "" && strings.Contains(route, s.rateLimitRepo) {
+		return s.rateLimitError(route, 0)
+	}
+	return s.consumeQuota(route)
+}
+
+func (s *syntheticBoardAPI) consumeQuota(route string) error {
+	if s.rateLimitAfter <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.currentTime()
+	if !s.reset.IsZero() && !now.Before(s.reset) {
+		s.calls = 0
+		s.reset = time.Time{}
+	}
+	s.calls++
+	if s.calls <= s.rateLimitAfter {
+		return nil
+	}
+	if s.reset.IsZero() {
+		s.reset = now.Add(s.effectiveRateLimitReset())
+	}
+	return s.rateLimitError(route, s.retryAfterLocked(now))
+}
+
+func (s *syntheticBoardAPI) effectiveRateLimitReset() time.Duration {
+	if s.rateLimitReset > 0 {
+		return s.rateLimitReset
+	}
+	return defaultGitHubRetryAfter
+}
+
+func (s *syntheticBoardAPI) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *syntheticBoardAPI) retryAfterLocked(now time.Time) time.Duration {
+	if !s.reset.IsZero() && s.reset.After(now) {
+		return s.reset.Sub(now)
+	}
+	return s.effectiveRateLimitReset()
+}
+
+func (s *syntheticBoardAPI) rateLimitError(route string, retryAfter time.Duration) error {
+	limit := s.rateLimitAfter
+	if limit <= 0 {
+		limit = defaultGitHubRateLimit
+	}
+	if retryAfter <= 0 {
+		retryAfter = defaultGitHubRetryAfter
+	}
+	return &gitHubRateLimitError{
+		Route:      route,
+		Limit:      limit,
+		Remaining:  0,
+		RetryAfter: retryAfter,
+	}
+}
+
+func repoFromRoute(route string) string {
+	if !strings.HasPrefix(route, "repos/") {
+		return "fictional/project"
+	}
+	parts := strings.Split(route, "/")
+	if len(parts) < 3 {
+		return "fictional/project"
+	}
+	return parts[1] + "/" + parts[2]
+}
+
 func (s *syntheticBoardAPI) responseFor(route string) string {
 	pass := s.pass.Load()
 	statusSuffix := ""
 	if pass > 0 {
 		statusSuffix = fmt.Sprintf(" (recovered refresh pass %d)", pass)
 	}
+	repo := repoFromRoute(route)
 	switch {
 	case strings.Contains(route, "/issues?state=open"):
-		return fmt.Sprintf(`[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/fictional/project/issues/101"}]`, statusSuffix)
+		return fmt.Sprintf(`[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/%s/issues/101"}]`, statusSuffix, repo)
 	case strings.Contains(route, "/pulls?state=open"):
-		return fmt.Sprintf(`[{"number":204,"title":"PR #204: Healthy source green review%s","html_url":"https://github.com/fictional/project/pull/204","state":"open"}]`, statusSuffix)
+		return fmt.Sprintf(`[{"number":204,"title":"PR #204: Healthy source green review%s","html_url":"https://github.com/%s/pull/204","state":"open"}]`, statusSuffix, repo)
 	case strings.HasPrefix(route, "search/issues"):
 		return `{"total_count":0,"incomplete_results":false,"items":[]}`
 	case strings.HasPrefix(route, "graphql?"):
