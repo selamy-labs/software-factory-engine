@@ -76,6 +76,11 @@ repos:
         entry: tools/hooks/run.sh gate complexity
         language: system
         files: '\.go$'
+      - id: python-ruff
+        name: python-ruff (ruff E,F,W,I,B,UP,C901,PLR,PT ratchet)
+        entry: tools/hooks/run.sh gate python-ruff
+        language: system
+        files: '(\.py$|^ruff\.toml$|^tools/quality/python_ruff_baseline\.txt$)'
 
       # ---- commit-msg ------------------------------------------------------
       - id: commit-message
