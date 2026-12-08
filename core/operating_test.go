@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/selamy-labs/software-factory-engine/internal/batch"
+	"github.com/selamy-labs/software-factory-engine/internal/controller"
+	"github.com/selamy-labs/software-factory-engine/internal/intake"
 	"github.com/selamy-labs/software-factory-engine/internal/store"
 	factoryv1 "github.com/selamy-labs/software-factory-engine/proto/selamy/factory/v1"
 	"google.golang.org/grpc/codes"
@@ -135,5 +137,69 @@ func TestPauseStillObservesAnExistingAttempt(t *testing.T) {
 	// Assert
 	if err != nil || len(item.GetItem().GetAttempts()) != 1 || item.GetItem().GetAttempts()[0].GetOutcome() != factoryv1.Attempt_OUTCOME_INFRA_FAILURE {
 		t.Fatalf("observation lost under pause: %v %v", item, err)
+	}
+}
+
+func TestSubmitJobAndReconcileFailClosedWhenControlMissingOrMalformed(t *testing.T) {
+	cases := []struct {
+		name    string
+		control []byte
+	}{
+		{name: "missing"},
+		{name: "malformed", control: []byte{0xff}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newIntegrationWorld(t)
+			ctx := context.Background()
+			if err := w.service.state.Delete(ctx, OperatingControlName, 0); err != nil {
+				t.Fatal(err)
+			}
+			if tc.control != nil {
+				if _, err := w.service.state.Put(ctx, OperatingControlName, tc.control, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.service.SubmitJob(ctx, w.request); status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("expected FailedPrecondition submit failure, got %v", err)
+			}
+			if names, err := w.service.state.List(ctx, "items/"); err != nil || len(names) != 0 {
+				t.Fatalf("expected zero admitted items, got names=%v err=%v", names, err)
+			}
+			// Seed a queued item directly so reconcile has real queued work it must refuse to claim.
+			deps := *w.service.intakeDeps
+			deps.Store = w.service.state
+			decision, queued, err := intake.AdmitWithKey(ctx, w.request.GetRequestKey(), w.request.GetRequest(), *w.service.config, deps)
+			if err != nil || decision.GetOutcome() != factoryv1.IntakeDecision_OUTCOME_ADMITTED || queued.GetEpoch() != 0 {
+				t.Fatalf("seed queued item decision=%v item=%v err=%v", decision, queued, err)
+			}
+			if err := w.service.reconcile(ctx); err != nil {
+				t.Fatalf("reconcile error=%v", err)
+			}
+			pilotData, _, pilotErr := w.service.state.Get(ctx, controller.PilotStateName)
+			pilot := &factoryv1.PilotState{}
+			if pilotErr != nil || proto.Unmarshal(pilotData, pilot) != nil || pilot.GetSlot() != nil || len(w.jobs.All()) != 0 {
+				t.Fatalf("reconcile claimed queued item while control %s: slot=%v jobs=%v err=%v", tc.name, pilot.GetSlot(), w.jobs.All(), pilotErr)
+			}
+			if inspected, err := w.service.InspectJob(ctx, &factoryv1.InspectJobRequest{Name: queued.GetName()}); err != nil || inspected.GetItem().GetEpoch() != 0 || len(inspected.GetItem().GetAttempts()) != 0 {
+				t.Fatalf("queued item mutated while control %s: item=%v err=%v", tc.name, inspected, err)
+			}
+			// Positive control: replacing missing/malformed with MODE_RELEASED lets reconcile claim and SubmitJob succeed.
+			if tc.control != nil {
+				if err := w.service.state.Delete(ctx, OperatingControlName, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedReleasedControl(t, w.service.state)
+			if err := w.service.reconcile(ctx); err != nil || len(w.jobs.All()) != 1 {
+				t.Fatalf("positive control reconcile err=%v jobs=%v", err, w.jobs.All())
+			}
+			if claimed, err := w.service.InspectJob(ctx, &factoryv1.InspectJobRequest{Name: queued.GetName()}); err != nil || claimed.GetItem().GetEpoch() != 1 || len(claimed.GetItem().GetAttempts()) != 1 {
+				t.Fatalf("positive control item not claimed: item=%v err=%v", claimed, err)
+			}
+			if resp, err := w.service.SubmitJob(ctx, w.request); err != nil || resp.GetDecision().GetOutcome() != factoryv1.IntakeDecision_OUTCOME_ADMITTED {
+				t.Fatalf("positive control submit resp=%v err=%v", resp, err)
+			}
+		})
 	}
 }

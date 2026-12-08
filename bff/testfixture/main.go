@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -52,11 +53,14 @@ type wireReceipt struct {
 	Time      string              `json:"time"`
 	Method    string              `json:"method"`
 	RequestID string              `json:"request_id"`
+	Scene     string              `json:"scene,omitempty"`
+	Control   string              `json:"control,omitempty"`
 	Outcome   string              `json:"outcome"`
 	GRPCCode  string              `json:"grpc_code"`
 	Mode      string              `json:"mode,omitempty"`
 	Sources   []wireReceiptSource `json:"sources,omitempty"`
 	Columns   []wireReceiptColumn `json:"columns,omitempty"`
+	FakeCalls []fakeSourceCall    `json:"fake_calls,omitempty"`
 	Error     string              `json:"error,omitempty"`
 }
 
@@ -72,6 +76,9 @@ type fixtureOptions struct {
 type boardGRPCServer struct {
 	factoryv1.UnimplementedBoardServiceServer
 	service    *core.Service
+	api        *syntheticBoardAPI
+	scene      string
+	control    string
 	receiptLog string
 	outageCall int64
 	onRecover  func()
@@ -115,6 +122,20 @@ func metadataValue(ctx context.Context, key string) string {
 	return vals[0]
 }
 
+func populateReceiptView(rec *wireReceipt, view *factoryv1.BoardView) {
+	if view == nil {
+		return
+	}
+	rec.Mode = view.GetMode()
+	rec.Error = view.GetError()
+	for _, src := range view.GetSources() {
+		rec.Sources = append(rec.Sources, wireReceiptSource{Repository: src.GetRepository(), Status: src.GetStatus()})
+	}
+	for _, col := range view.GetColumns() {
+		rec.Columns = append(rec.Columns, wireReceiptColumn{Title: col.GetTitle(), Count: len(col.GetCards())})
+	}
+}
+
 func (s *boardGRPCServer) writeReceipt(seq int64, reqID, outcome string, code codes.Code, view *factoryv1.BoardView) {
 	if s.receiptLog == "" {
 		return
@@ -122,17 +143,12 @@ func (s *boardGRPCServer) writeReceipt(seq int64, reqID, outcome string, code co
 	rec := wireReceipt{
 		Seq: seq, Time: time.Now().UTC().Format(time.RFC3339Nano),
 		Method: "/selamy.factory.v1.BoardService/InspectBoard", RequestID: reqID,
+		Scene: s.scene, Control: s.control,
 		Outcome: outcome, GRPCCode: code.String(),
 	}
-	if view != nil {
-		rec.Mode = view.GetMode()
-		rec.Error = view.GetError()
-		for _, src := range view.GetSources() {
-			rec.Sources = append(rec.Sources, wireReceiptSource{Repository: src.GetRepository(), Status: src.GetStatus()})
-		}
-		for _, col := range view.GetColumns() {
-			rec.Columns = append(rec.Columns, wireReceiptColumn{Title: col.GetTitle(), Count: len(col.GetCards())})
-		}
+	populateReceiptView(&rec, view)
+	if s.api != nil {
+		rec.FakeCalls = s.api.snapshotCalls()
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -184,7 +200,8 @@ func startGRPCBackendWithServer(service *core.Service, backend *boardGRPCServer)
 }
 
 func startGRPCBackendWithOptions(service *core.Service, opts fixtureOptions) (*grpc.ClientConn, func(), error) {
-	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
+	spec, _ := sceneSpecFor(opts.scene)
+	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, scene: opts.scene, control: spec.control, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
 }
 
 func openFixtureStore(stateDir string) (store.Store, string, bool, error) {
@@ -261,21 +278,39 @@ func openFixtureServiceWithOptions(ctx context.Context, opts fixtureOptions) (*c
 	return service, token, cleanup, err
 }
 
-func ensureInitialSnapshot(ctx context.Context, state store.Store, scene string) error {
+func writeFixtureWorkers(root string, now time.Time) error {
+	if err := os.Chmod(root, 0700); err != nil {
+		return err
+	}
+	freshTS := timestamppb.New(now.Add(-15 * time.Second))
+	workers := &factoryv1.WorkerObservations{
+		Workers: []*factoryv1.WorkerObservation{
+			{WorkerId: "worker-1", Repository: "fictional/project", IssueNumber: 102, HeartbeatTime: freshTS, Status: "running"},
+			{WorkerId: "worker-2", Repository: "fictional/second", IssueNumber: 201, HeartbeatTime: freshTS, Status: "running"},
+		},
+	}
+	data, err := protojson.Marshal(workers)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root, "workers.json"), data, 0600)
+}
+
+func ensureInitialSnapshot(ctx context.Context, state store.Store, scene string) (bool, error) {
 	_, _, snapErr := state.Get(ctx, "operating/board-snapshot")
 	if !errors.Is(snapErr, store.ErrNotFound) {
-		return snapErr
+		return snapErr == nil, snapErr
 	}
 	snapshot, _, buildErr := buildSceneSnapshot(scene, time.Now().UTC())
 	if buildErr != nil {
-		return buildErr
+		return false, buildErr
 	}
 	data, marshalErr := proto.Marshal(snapshot)
 	if marshalErr != nil {
-		return marshalErr
+		return false, marshalErr
 	}
 	_, putErr := state.Put(ctx, "operating/board-snapshot", data, 0)
-	return putErr
+	return false, putErr
 }
 
 func openFixtureSession(ctx context.Context, opts fixtureOptions) (*core.Service, string, func(), store.Store, *syntheticBoardAPI, error) {
@@ -287,8 +322,14 @@ func openFixtureSession(ctx context.Context, opts fixtureOptions) (*core.Service
 	if err != nil {
 		return nil, "", nil, nil, nil, err
 	}
-	fixtureOK(ensureInitialSnapshot(ctx, state, opts.scene))
+	hadPrior := fixtureValue(ensureInitialSnapshot(ctx, state, opts.scene))
+	if spec.writeWorkers {
+		fixtureOK(writeFixtureWorkers(root, time.Now().UTC()))
+	}
 	api := &syntheticBoardAPI{failRepo: spec.failRepo}
+	if hadPrior {
+		api.pass.Store(1)
+	}
 	cfg := &factoryv1.BoardConfig{StateDirectory: root, WorkerSource: filepath.Join(root, "workers.json"), TimeZone: "UTC", Repositories: fixtureRepositories(opts.scene)}
 	service := fixtureValue(core.OpenObserverService(ctx, root, state, cfg, api))
 	fixtureOK(applyFixtureControl(ctx, state, service, spec.control))
@@ -307,7 +348,7 @@ func openFixtureSession(ctx context.Context, opts fixtureOptions) (*core.Service
 func fixtureRepositories(scene string) []*factoryv1.BoardRepository {
 	repos := []*factoryv1.BoardRepository{{Repository: "fictional/project", MainBranch: "main", RequiredChecks: []string{"test"}}}
 	switch scene {
-	case "film-multi-repo", "film-single-source-failure":
+	case "film-multi-repo", "film-multi-repo-healthy", "film-single-source-failure":
 		repos = append(repos, &factoryv1.BoardRepository{Repository: "fictional/second", MainBranch: "main", RequiredChecks: []string{"test"}})
 	case "hosted-cross-repo":
 		repos = append(repos,
@@ -426,8 +467,12 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 		return err
 	}
 	defer cleanup()
+	spec, _ := sceneSpecFor(opts.scene)
 	backend := &boardGRPCServer{
 		service:    service,
+		api:        api,
+		scene:      opts.scene,
+		control:    spec.control,
 		receiptLog: opts.receiptLog,
 		outageCall: opts.outageCall,
 		onRecover: func() {

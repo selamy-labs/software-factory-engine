@@ -6,11 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/selamy-labs/software-factory-engine/bff"
+	"github.com/selamy-labs/software-factory-engine/core"
+	"github.com/selamy-labs/software-factory-engine/internal/store"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -333,5 +340,233 @@ func TestHostedScenesWireReceiptsOutageAndRestartPersistence(t *testing.T) {
 	)
 	if err != nil || r2.GetView().GetMode() != "PAUSED" {
 		t.Fatalf("restarted mode=%q err=%v (expected persisted PAUSED)", r2.GetView().GetMode(), err)
+	}
+}
+
+func TestSingleSourceFailurePositiveControlAndFakeReceipts(t *testing.T) {
+	ctx, stateDir := context.Background(), t.TempDir()
+	inspectScene := func(scene, reqID string) (*factoryv1.InspectBoardResponse, wireReceipt) {
+		receiptFile := filepath.Join(t.TempDir(), scene+".jsonl")
+		s, tok, cleanup, _, api, err := openFixtureSession(ctx, fixtureOptions{scene: scene, stateDir: stateDir, receiptLog: receiptFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		conn, stop, err := startGRPCBackendWithServer(s, &boardGRPCServer{service: s, api: api, receiptLog: receiptFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		resp, err := factoryv1.NewBoardServiceClient(conn).InspectBoard(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok, "x-request-id", reqID), &factoryv1.InspectBoardRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec wireReceipt
+		raw, err := os.ReadFile(receiptFile)
+		if err != nil || json.Unmarshal(bytes.TrimSpace(raw), &rec) != nil {
+			t.Fatalf("%s receipt read/unmarshal err=%v raw=%q", scene, err, string(raw))
+		}
+		return resp, rec
+	}
+
+	r1, healthyRec := inspectScene("film-multi-repo-healthy", "req-healthy")
+	if len(r1.GetView().GetSources()) != 2 || !strings.Contains(r1.GetView().GetSources()[0].GetStatus(), "fictional/project: observed") || !strings.Contains(r1.GetView().GetSources()[1].GetStatus(), "fictional/second: observed") {
+		t.Fatalf("healthy sources=%v", r1.GetView().GetSources())
+	}
+	if healthyRec.RequestID != "req-healthy" || len(healthyRec.FakeCalls) == 0 {
+		t.Fatalf("healthy receipt=%+v", healthyRec)
+	}
+	for _, call := range healthyRec.FakeCalls {
+		if call.Outcome != "ok" {
+			t.Fatalf("expected all healthy fake calls ok, got %+v", call)
+		}
+	}
+
+	r2, failRec := inspectScene("film-single-source-failure", "req-failure")
+	if len(r2.GetView().GetSources()) != 2 || !strings.Contains(r2.GetView().GetSources()[0].GetStatus(), "fictional/project: observed") || r2.GetView().GetSources()[1].GetStatus() != "fictional/second: stale — refresh unavailable or incomplete" {
+		t.Fatalf("failure sources=%v", r2.GetView().GetSources())
+	}
+	var sawHealthyRefreshed, sawSecondStale bool
+	for _, col := range r2.GetView().GetColumns() {
+		for _, card := range col.GetCards() {
+			if strings.HasPrefix(card.GetKey(), "fictional/project/") {
+				if strings.HasPrefix(card.GetStatus(), "STALE") {
+					t.Fatalf("healthy card unexpectedly stale: %+v", card)
+				}
+				sawHealthyRefreshed = sawHealthyRefreshed || strings.Contains(card.GetTitle(), "(recovered refresh pass 1)")
+			}
+			sawSecondStale = sawSecondStale || (strings.HasPrefix(card.GetKey(), "fictional/second/") && strings.HasPrefix(card.GetStatus(), "STALE — "))
+		}
+	}
+	if !sawHealthyRefreshed || !sawSecondStale {
+		t.Fatalf("healthyRefreshed=%v secondStale=%v view=%v", sawHealthyRefreshed, sawSecondStale, r2.GetView())
+	}
+	var sawProjectOK, sawSecondFail bool
+	for _, call := range failRec.FakeCalls {
+		sawProjectOK = sawProjectOK || (call.Repository == "fictional/project" && call.Outcome == "ok")
+		sawSecondFail = sawSecondFail || (call.Repository == "fictional/second" && call.Outcome == "failed" && call.Error == "synthetic source unavailable")
+	}
+	if !sawProjectOK || !sawSecondFail {
+		t.Fatalf("expected correlated fake calls projectOK=%v secondFail=%v in %+v", sawProjectOK, sawSecondFail, failRec.FakeCalls)
+	}
+}
+
+func TestSyntheticBoardAPIRoutesAndErrors(t *testing.T) {
+	api := &syntheticBoardAPI{}
+	var out any
+	badRoutes := []string{
+		"repos/fictional/project/unknown",
+		"repos/fictional/second/unknown",
+		"repos/other/unknown/issues?state=open",
+		"repos/fictional/project2/issues?state=open",
+		"search/issues?q=repo%3Aother%2Funknown+is%3Apr&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Aissue&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06+label%3Abug&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E2026-12-06&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-02-30&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06&per_page=50",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06",
+		"search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06&per_page=100&sort=updated",
+		"search/issues/extra?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06&per_page=100",
+		"search/issues?foo=repo%3Afictional%2Fproject+&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fproject+%ZZ&per_page=100",
+		"search/issues?q=repo%3Afictional%2Fsecond+is%3Apr&per_page=100",
+		"repos/fictional/project/issues?state=open&extra=1",
+		"repos/fictional/project/pulls?state=open&extra=1",
+		"graphql?query=query+%7Brepository%28owner%3A%22other%22%2Cname%3A%22project%22%29%7B%7D%7D",
+		"graphql?query=query+%7Brepository%28owner%3A%22fictional%22%2Cname%3A%22project%22%29%7B%7D%7D",
+		"graphql?query=query+%7Brepository%28owner%3A%22fictional%22%2Cname%3A%22project%22%29%7Bp204%7D%7D&extra=1",
+		"graphql?query=%ZZowner%3A%22fictional%22%2Cname%3A%22project%22",
+		"graphql?query=" + url.QueryEscape(`query {repository(owner:"fictional",name:"project"){p204:pullRequest(number:204){title}}}`),
+		"graphql?query=" + url.QueryEscape(`query {repository(owner:"fictional",name:"project"){p204:pullRequest(number:204){closingIssuesReferences(first:100){nodes{number title repository{nameWithOwner}} pageInfo{hasNextPage}}}}}`),
+		"graphql?query=" + url.QueryEscape(`query {repository(owner:"fictional",name:"project"){p999:pullRequest(number:999){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage}}}}}`),
+		"graphql?query=" + url.QueryEscape(`mutation {repository(owner:"fictional",name:"project"){p204:pullRequest(number:204){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage}}}}}`),
+	}
+	for _, route := range badRoutes {
+		if err := api.Get(context.Background(), route, &out); err == nil || !strings.Contains(err.Error(), "unexpected synthetic board route:") {
+			t.Fatalf("expected fail-closed error for unsupported route %q, got %v", route, err)
+		}
+	}
+	var badTarget int
+	if err := api.Get(context.Background(), "repos/fictional/project/issues?state=open&per_page=100&sort=updated&direction=desc", &badTarget); err == nil {
+		t.Fatal("expected unmarshal error into int")
+	}
+	calls := api.snapshotCalls()
+	if len(calls) != len(badRoutes)+1 {
+		t.Fatalf("calls=%d want %d: %+v", len(calls), len(badRoutes)+1, calls)
+	}
+	for _, call := range calls {
+		if call.Outcome != "error" {
+			t.Fatalf("unexpected non-error call: %+v", call)
+		}
+	}
+	validSearch := "search/issues?q=repo%3Afictional%2Fproject+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-12-06&per_page=100"
+	validGraphQL := "graphql?query=" + url.QueryEscape(`query {repository(owner:"fictional",name:"project"){p204:pullRequest(number:204){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage}}}}}`)
+	if err := api.Get(context.Background(), validSearch, &out); err != nil {
+		t.Fatalf("expected valid merged PR search to succeed, got %v", err)
+	}
+	if err := api.Get(context.Background(), validGraphQL, &out); err != nil {
+		t.Fatalf("expected valid GraphQL query to succeed, got %v", err)
+	}
+	failAPI := &syntheticBoardAPI{failRepo: "fictional/second"}
+	for _, bad := range []string{
+		"search/issues?q=repo%3Afictional%2Fsecond+is%3Aissue&per_page=100",
+		"graphql?query=" + url.QueryEscape(`query {repository(owner:"fictional",name:"second"){p301:pullRequest(number:301){title}}}`),
+	} {
+		if err := failAPI.Get(context.Background(), bad, &out); err == nil || !strings.Contains(err.Error(), "unexpected synthetic board route:") {
+			t.Fatalf("expected malformed failRepo route %q to fail closed, got %v", bad, err)
+		}
+	}
+	if fc := failAPI.snapshotCalls(); len(fc) != 2 || fc[0].Outcome != "error" || fc[1].Outcome != "error" {
+		t.Fatalf("expected error call receipts for malformed failRepo routes, got %+v", fc)
+	}
+}
+
+func TestControlMissingAndMalformedFailClosedOverConnectBFFWithPositiveControls(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		scene, wantControl, wantMode string
+		wantAbsent, wantCorrupt      bool
+	}{
+		{"film-control-missing", "missing", "PAUSED — control unavailable", true, false},
+		{"film-control-malformed", "malformed", "PAUSED — control unavailable", false, true},
+		{"film-populated", "paused", "PAUSED", false, false},
+		{"film-released", "released", "RELEASED — board remains read-only", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.scene, func(t *testing.T) {
+			receiptFile := filepath.Join(t.TempDir(), tc.scene+"-receipts.jsonl")
+			opts := fixtureOptions{scene: tc.scene, receiptLog: receiptFile}
+			service, token, cleanup, state, _, err := openFixtureSession(ctx, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+
+			rawControl, _, stateErr := state.Get(ctx, core.OperatingControlName)
+			if tc.wantAbsent && !errors.Is(stateErr, store.ErrNotFound) ||
+				tc.wantCorrupt && (stateErr != nil || !bytes.Equal(rawControl, []byte{0xff})) ||
+				!tc.wantAbsent && !tc.wantCorrupt && stateErr != nil {
+				t.Fatalf("unexpected control state data=%v err=%v", rawControl, stateErr)
+			}
+
+			conn, stopGRPC, err := startGRPCBackendWithOptions(service, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stopGRPC()
+
+			assets := fstest.MapFS{"index.html": {Data: []byte("ok")}}
+			srv := httptest.NewUnstartedServer(nil)
+			srv.Config.Handler = bff.HandlerWithClient(factoryv1.NewBoardServiceClient(conn), service.AuthorizeOperator, assets, srv.Listener.Addr().String())
+			srv.Start()
+			defer srv.Close()
+
+			postInspect := func(auth string) *http.Response {
+				req, _ := http.NewRequest(http.MethodPost, srv.URL+"/selamy.factory.v1.BoardService/InspectBoard", strings.NewReader("{}"))
+				req.Header.Set("Content-Type", "application/json")
+				if auth != "" {
+					req.Header.Set("Authorization", auth)
+				}
+				resp, doErr := srv.Client().Do(req)
+				if doErr != nil {
+					t.Fatal(doErr)
+				}
+				return resp
+			}
+
+			unauthResp := postInspect("")
+			_ = unauthResp.Body.Close()
+			if unauthResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unauth status=%d want 401", unauthResp.StatusCode)
+			}
+			if _, statErr := os.Stat(receiptFile); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("unauth request emitted owner receipt: %v", statErr)
+			}
+
+			resp := postInspect("Bearer " + token)
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status=%d want 200", resp.StatusCode)
+			}
+			var body struct {
+				View struct {
+					Mode    string            `json:"mode"`
+					Columns []json.RawMessage `json:"columns"`
+				} `json:"view"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.View.Mode != tc.wantMode || len(body.View.Columns) != 4 {
+				t.Fatalf("decode=%v view=%+v want mode=%q and 4 columns", err, body.View, tc.wantMode)
+			}
+			reqID := resp.Header.Get("X-Request-Id")
+			rawReceipts, readErr := os.ReadFile(receiptFile)
+			var rec wireReceipt
+			if reqID == "" || readErr != nil || json.Unmarshal(bytes.TrimSpace(rawReceipts), &rec) != nil {
+				t.Fatalf("reqID=%q readErr=%v raw=%q", reqID, readErr, string(rawReceipts))
+			}
+			if rec.RequestID != reqID || rec.Scene != tc.scene || rec.Control != tc.wantControl || rec.Mode != tc.wantMode || rec.Outcome != "accepted" || rec.GRPCCode != "OK" {
+				t.Fatalf("unexpected wire receipt %+v for reqID=%q", rec, reqID)
+			}
+		})
 	}
 }

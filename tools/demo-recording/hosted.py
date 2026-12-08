@@ -134,21 +134,21 @@ HOSTED_SCENARIOS: List[Dict[str, str]] = [
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
     {
-        "title": "hosted 14 open gap single source fails preserves healthy source",
+        "title": "hosted 14 single source fails preserves healthy source",
         "id": "hosted-14-single-source-failure",
-        "checklist_row": "Open gap · one source fails",
+        "checklist_row": "One source fails",
         "layout": "desktop (1280x720)",
-        "receipt_kind": "accepted_correlated",
-        "status": "open_gap_verified_fixture",
+        "receipt_kind": "single_source_failure_correlated",
+        "status": "implemented",
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
     {
-        "title": "hosted 15 open gap missing and malformed pause control fail closed",
+        "title": "hosted 15 missing and malformed pause control fail closed",
         "id": "hosted-15-control-missing-malformed",
-        "checklist_row": "Open gap · missing or malformed pause control",
+        "checklist_row": "Missing or malformed pause control fails closed",
         "layout": "desktop (1280x720)",
-        "receipt_kind": "accepted_correlated",
-        "status": "open_gap_verified_fixture",
+        "receipt_kind": "control_fail_closed_phases",
+        "status": "implemented",
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
 ]
@@ -211,22 +211,31 @@ def validate_wire_receipt(scenario_id: str, receipt: Mapping[str, Any], expected
         return _validate_phone_signout(scenario_id, receipt)
     if expected_kind == "degraded_recovered":
         return _validate_degraded_recovered(scenario_id, http_resps, owner_recs)
+    if expected_kind == "single_source_failure_correlated":
+        return _validate_single_source_failure(scenario_id, receipt)
+    if expected_kind == "control_fail_closed_phases":
+        return _validate_control_fail_closed_phases(scenario_id, receipt)
     raise ValueError(f"{scenario_id}: unsupported receipt kind {expected_kind!r}")
 
 
-def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+def _correlate_accepted_receipts(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     ok_reqs = [r for r in http_resps if r.get("status") == 200]
     if not ok_reqs:
         raise ValueError(f"{scenario_id}: no HTTP 200 Connect InspectBoard responses")
     by_id = {w.get("request_id"): w for w in owner_recs if w.get("request_id")}
-    matched_ids: List[str] = []
+    matched: List[Mapping[str, Any]] = []
     for req in ok_reqs:
         rid = req.get("requestId", "")
         owner = by_id.get(rid)
         if not rid or owner is None or owner.get("outcome") != "accepted" or owner.get("grpc_code") != "OK":
             raise ValueError(f"{scenario_id}: missing correlated OK owner receipt for X-Request-Id {rid!r}")
-        matched_ids.append(rid)
-    return f"owner seq={[w.get('seq') for w in owner_recs]} request_ids={matched_ids} mode={owner_recs[-1].get('mode')!r}"
+        matched.append(owner)
+    return matched
+
+
+def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+    matched = _correlate_accepted_receipts(scenario_id, http_resps, owner_recs)
+    return f"owner seq={[w.get('seq') for w in matched]} request_ids={[w.get('request_id') for w in matched]} mode={matched[-1].get('mode')!r}"
 
 
 def _validate_phone_signout(scenario_id: str, receipt: Mapping[str, Any]) -> str:
@@ -247,6 +256,75 @@ def _validate_degraded_recovered(scenario_id: str, http_resps: Sequence[Mapping[
         if not req.get("requestId") or req.get("requestId") != owner.get("request_id"):
             raise ValueError(f"{scenario_id}: mismatched recovery request_id {req} vs {owner}")
     return f"correlated sequence {[w.get('request_id') + ':' + w.get('outcome') for w in owner_recs]}"
+
+
+def _validate_single_source_failure(scenario_id: str, receipt: Mapping[str, Any]) -> str:
+    if "openGapOwner" in receipt:
+        raise ValueError(f"{scenario_id}: openGapOwner shortcut is not allowed on implemented scenario")
+    healthy, failure = receipt.get("healthyControl"), receipt.get("singleSourceFailure")
+    if not isinstance(healthy, Mapping) or not isinstance(failure, Mapping):
+        raise ValueError(f"{scenario_id}: missing healthyControl or singleSourceFailure phase receipt")
+    h_matched = _correlate_accepted_receipts(f"{scenario_id}.healthyControl", healthy.get("httpResponses", []), healthy.get("ownerReceipts", []))
+    f_matched = _correlate_accepted_receipts(f"{scenario_id}.singleSourceFailure", failure.get("httpResponses", []), failure.get("ownerReceipts", []))
+    for h_rec in h_matched:
+        h_sources = {s.get("repository"): s.get("status", "") for s in h_rec.get("sources", [])}
+        if "observed" not in h_sources.get("fictional/project", "") or "observed" not in h_sources.get("fictional/second", ""):
+            raise ValueError(f"{scenario_id}: healthyControl sources not both observed: {h_sources}")
+        h_calls = h_rec.get("fake_calls", [])
+        if (
+            not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in h_calls)
+            or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "ok" for c in h_calls)
+            or any(c.get("outcome") != "ok" for c in h_calls)
+        ):
+            raise ValueError(f"{scenario_id}: healthyControl fake_calls invalid: {h_calls}")
+    for f_rec in f_matched:
+        f_sources = {s.get("repository"): s.get("status", "") for s in f_rec.get("sources", [])}
+        if "observed" not in f_sources.get("fictional/project", "") or "stale — refresh unavailable or incomplete" not in f_sources.get("fictional/second", ""):
+            raise ValueError(f"{scenario_id}: singleSourceFailure sources unexpected: {f_sources}")
+        f_calls = f_rec.get("fake_calls", [])
+        if (
+            not any(c.get("repository") == "fictional/project" and c.get("outcome") == "ok" for c in f_calls)
+            or any(c.get("repository") == "fictional/project" and c.get("outcome") != "ok" for c in f_calls)
+            or not any(c.get("repository") == "fictional/second" and c.get("outcome") == "failed" for c in f_calls)
+        ):
+            raise ValueError(f"{scenario_id}: singleSourceFailure fake_calls invalid: {f_calls}")
+    return f"healthy req={[r.get('request_id') for r in h_matched]} (both ok) -> failure req={[r.get('request_id') for r in f_matched]} (fictional/project ok, fictional/second fake failed)"
+
+
+def _validate_control_fail_closed_phases(scenario_id: str, receipt: Mapping[str, Any]) -> str:
+    if "openGapOwner" in receipt:
+        raise ValueError(f"{scenario_id}: openGapOwner shortcut must be removed")
+    phases = receipt.get("phases")
+    if not isinstance(phases, Mapping):
+        raise ValueError(f"{scenario_id}: missing phases map in control receipt")
+    expected = (
+        ("missing", "film-control-missing", "missing", "PAUSED — control unavailable"),
+        ("malformed", "film-control-malformed", "malformed", "PAUSED — control unavailable"),
+        ("positive_released", "film-released", "released", "RELEASED — board remains read-only"),
+    )
+    seen_files = set()
+    summaries: List[str] = []
+    for key, want_scene, want_control, want_mode in expected:
+        phase = phases.get(key)
+        if not isinstance(phase, Mapping):
+            raise ValueError(f"{scenario_id}: missing required control phase {key!r}")
+        receipt_file = phase.get("receiptFile", "")
+        if not isinstance(receipt_file, str) or not receipt_file or receipt_file in seen_files:
+            raise ValueError(f"{scenario_id}: phase {key!r} must use an isolated receiptFile, got {receipt_file!r}")
+        seen_files.add(receipt_file)
+        if phase.get("scene") != want_scene or phase.get("control") != want_control:
+            raise ValueError(f"{scenario_id}: phase {key!r} scene/control mismatch: {phase.get('scene')!r}/{phase.get('control')!r}")
+        http_resps = phase.get("httpResponses", [])
+        owner_recs = phase.get("ownerReceipts", [])
+        _validate_accepted_correlated(f"{scenario_id}:{key}", http_resps, owner_recs)
+        for owner in owner_recs:
+            if owner.get("scene") != want_scene or owner.get("control") != want_control or owner.get("mode") != want_mode:
+                raise ValueError(
+                    f"{scenario_id}: phase {key!r} owner receipt mismatch: "
+                    f"scene={owner.get('scene')!r} control={owner.get('control')!r} mode={owner.get('mode')!r}"
+                )
+        summaries.append(f"{key}(seq={[w.get('seq') for w in owner_recs]}, file={receipt_file}, mode={want_mode!r})")
+    return "; ".join(summaries)
 
 
 def _transcode_and_measure_mp4(mp4_encoder: str, src_webm: Path, mp4_path: Path, media_tool: str) -> Dict[str, Any]:
