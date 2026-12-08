@@ -83,5 +83,17 @@
         "cpu": "x86_64"
       }
     ]
+  },
+  "golangci-lint": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz",
+        "file": "golangci-lint-2.15.0-linux-amd64/golangci-lint",
+        "sha256": "9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
   }
 }
