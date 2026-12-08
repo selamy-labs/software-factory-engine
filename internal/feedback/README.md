@@ -1,12 +1,8 @@
 # internal/feedback
 
-**Purpose.** The executable form of *Feedback*, *Settled set*, *Tenant
-policy* and the approval rule of *Readiness and merge* in
-`specs/002-.../contracts/publication.md` (FR-017), and of the operator
-decline in `contracts/review.md` (I10). Source trust, head-keying,
-carry-forward, stale marking, claim-once, the settled-set gate,
-`feedback.json` rendering and declines; fault tests F05, F20, F26, F27 and
-invariants I3, I10, A8.
+**Purpose.** Feedback trust, head-keying, carry-forward, stale marking,
+claim-once, the settled-set gate, `feedback.json` rendering, and operator
+declines (FR-017; fault tests F05, F20, F26, F27; invariants I3, I10, A8).
 
 **What to read first.** `Classify` and the trust table comment in
 `feedback.go`; then `Ingest` and `CarryForward` in `ingest.go` for how a
@@ -27,20 +23,14 @@ record is keyed to a head; then the ordering comment on `Decline`.
   `operator_accounts`, `ci_check_name`, `ci_app_id`. Other fields are
   tolerated (the publisher's own parser owns them). Any of the three unset
   is `Undecided()`: `Classify` then returns `SOURCE_IGNORED` for every
-  event and the publisher must refuse to publish for the tenant. The pilot
-  tenant file carries no `ci_check_name` or `ci_app_id` yet; adding them is
-  a reviewed change to that file, not a default here. Operator logins are
-  compared case-insensitively, as GitHub does.
+  event and the publisher must refuse to publish for the tenant. Both
+  checked-in tenant fixtures (`example-org.json` and `example-partner.json`)
+  carry `ci_check_name` and `ci_app_id`; `example-partner.json` leaves
+  `commit_author` blank. Operator logins are compared case-insensitively, as GitHub does.
 - `SOURCE_IGNORED` events are not recorded. `Ingest` returns the classified
   record with `DISPOSITION_UNSPECIFIED` and `created == false` so the
-  caller can log it; nothing is written. The proto has no disposition for
-  "recorded, never claimable", and A8 only needs that such items never
-  reach `claimed_feedback_ids` or `feedback.json`. Note that
-  *Merge (D20)* in the publication contract says an approval at another
-  commit or by another account "is recorded as `SOURCE_IGNORED` feedback";
-  that sentence and this choice must be reconciled (either a disposition
-  for audit records is added to the proto, or the contract is amended to
-  "logged and ignored").
+  caller can log it; nothing is written. A8 only needs that such items never
+  reach `claimed_feedback_ids` or `feedback.json`.
 - Events with nothing to deliver are not recorded either: a bare approval
   (empty body; `Approval` handles the merge decision) and an unconcluded
   check run.

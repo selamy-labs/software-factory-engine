@@ -1,9 +1,8 @@
 # internal/publisher
 
-**Purpose.** The publisher pass (T023): the one owner of every item
+**Purpose.** The publisher pass: the one owner of every item
 transition after a work attempt's artifact exists and before the operator's
-approval is acted on (specs/002-single-worker-batch-pilot/contracts/
-publication.md, FR-010 to FR-017; data-model.md I1, I2, I3, I9, I12,
+approval is acted on (FR-010 to FR-017; invariants I1, I2, I3, I9, I12,
 I13). `AWAITING_PUBLISH → PUBLISHING → PUBLISHED`, `PUBLISHED →
 REVIEWING | ADMITTED | PARKED(CI_TIMEOUT)`, `REVIEW_RUNNING → READY |
 REMEDIATING | PARKED(REVIEW_CAP)`, `REMEDIATING → READY` (operator
@@ -191,7 +190,7 @@ the next clean passes.
   attempt instead of failing every pass; after the push, only the title
   is missing and the fallback title is used. Other errors are retried.
 - `remediation_rounds` is incremented by the controller when the
-  remediation attempt is claimed (data-model.md), not when the receipt is
+  remediation attempt is claimed, not when the receipt is
   applied; the cap check here reads the counter.
 - A `SOURCE_CI` record whose body is `success` is kept as the head's CI
   fact but is never claimable (`feedback.Claimable` excludes it), so it
@@ -205,7 +204,7 @@ the next clean passes.
   `ready_sha` and `reviewed_sha` are the latest `COMPLETED` intent's
   `new_sha`, so the head moved outside the factory (ruleset B leaves only
   a bypass push); returning to `ADMITTED` would render every work attempt
-  on a parent P2 rejects, until `ATTEMPT_CAP` (contracts/publication.md).
+  on a parent P2 rejects, until `ATTEMPT_CAP`.
 - Any claimable feedback at `ready_sha` blocks a merge, not only feedback
   newer than the approval: the rule needs no ordering of GitHub events.
   The body of an approval at `ready_sha` is not counted against itself.

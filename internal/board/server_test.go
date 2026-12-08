@@ -2,7 +2,9 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -247,5 +249,169 @@ func TestCrossRepoDuplicatesAndFutureTimestampsDoNotOverstateReadiness(t *testin
 	}
 	if len(view.Columns[2].Cards) != 1 || len(view.Columns[3].Cards) != 0 {
 		t.Fatalf("future merge should stay in Review / CI, got review=%+v done=%+v", view.Columns[2].Cards, view.Columns[3].Cards)
+	}
+}
+
+type failingRepoAPI struct {
+	healthyRepo, failRepo string
+	now                   time.Time
+}
+
+func (f failingRepoAPI) Get(_ context.Context, route string, out any) error {
+	since := f.now.Add(-48 * time.Hour).UTC().Format("2006-01-02")
+	routes := func(repo string) (string, string, string) {
+		return "repos/" + repo + "/issues?state=open&per_page=100&sort=updated&direction=desc",
+			"repos/" + repo + "/pulls?state=open&sort=updated&direction=desc&per_page=100",
+			"search/issues?q=" + url.QueryEscape("repo:"+repo+" is:pr is:merged merged:>="+since) + "&per_page=100"
+	}
+	if fi, fp, fs := routes(f.failRepo); f.failRepo != "" && (route == fi || route == fp || route == fs) {
+		return errors.New("simulated repo outage")
+	}
+	hi, hp, hs := routes(f.healthyRepo)
+	switch {
+	case f.healthyRepo == "":
+		return errors.New("unexpected route")
+	case route == hi:
+		return json.Unmarshal([]byte(`[{"number":10,"title":"Healthy refreshed issue","html_url":"https://github.com/`+f.healthyRepo+`/issues/10"}]`), out)
+	case route == hp:
+		return json.Unmarshal([]byte(`[]`), out)
+	case route == hs:
+		return json.Unmarshal([]byte(`{"total_count":0,"items":[]}`), out)
+	default:
+		return errors.New("unexpected route")
+	}
+}
+
+func assertFailingRepoAPIRejectsBadRoutes(t *testing.T, ctx context.Context, api failingRepoAPI) {
+	t.Helper()
+	for _, bad := range []string{
+		"repos/other/repo/issues?state=open&per_page=100&sort=updated&direction=desc",
+		"repos/other/repo/pulls?state=open&sort=updated&direction=desc&per_page=100",
+		"search/issues?q=repo%3Aother%2Frepo+is%3Apr+is%3Amerged+merged%3A%3E%3D2026-11-27&per_page=100",
+		"repos/fictional/second/unknown",
+		"repos/fictional/project/issues?state=open&extra=1",
+	} {
+		var sink any
+		if got := api.Get(ctx, bad, &sink); got == nil || got.Error() != "unexpected route" {
+			t.Fatalf("expected unexpected route for %q, got %v", bad, got)
+		}
+	}
+}
+
+func assertSingleSourceFailureBoardView(t *testing.T, view *factoryv1.BoardView) {
+	t.Helper()
+	sources := view.GetSources()
+	if len(sources) != 2 || !strings.Contains(sources[0].GetStatus(), "fictional/project: observed") {
+		t.Fatalf("sources=%v", sources)
+	}
+	if sources[1].GetStatus() != "fictional/second: stale — refresh unavailable or incomplete" {
+		t.Fatalf("second source=%v", sources[1])
+	}
+	cards := view.GetColumns()[0].GetCards()
+	if len(cards) != 2 || cards[0].GetTitle() != "Healthy refreshed issue" || strings.HasPrefix(cards[0].GetStatus(), "STALE") {
+		t.Fatalf("unexpected healthy card: %+v", cards)
+	}
+	if cards[1].GetTitle() != "Prior second" || !strings.HasPrefix(cards[1].GetStatus(), "STALE — ") {
+		t.Fatalf("unexpected stale card: %+v", cards)
+	}
+}
+
+func TestSingleSourceFailurePreservesHealthySourceAcrossRefresh(t *testing.T) {
+	// Arrange
+	ctx := context.Background()
+	cfg := testConfig(t)
+	cfg.Repositories = append(cfg.Repositories, &factoryv1.BoardRepository{Repository: "fictional/second", MainBranch: "main", RequiredChecks: []string{"ci"}})
+	state := store.NewMemory()
+	t0 := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	initial := &factoryv1.BoardSnapshot{
+		CollectionTime: timestamppb.New(t0),
+		Repositories: []*factoryv1.RepositoryObservation{
+			{Repository: "fictional/project", ObservationTime: timestamppb.New(t0), Items: []*factoryv1.BoardItem{{Key: "issue/1", Title: "Prior healthy", IssueNumber: 1, Status: "Open"}}},
+			{Repository: "fictional/second", ObservationTime: timestamppb.New(t0), Items: []*factoryv1.BoardItem{{Key: "issue/2", Title: "Prior second", IssueNumber: 2, Status: "Open"}}},
+		},
+	}
+	raw, err := proto.Marshal(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Put(ctx, snapshotName, raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(30 * time.Second)
+	api := failingRepoAPI{healthyRepo: "fictional/project", failRepo: "fictional/second", now: t1}
+	b, err := New(ctx, cfg, state, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFailingRepoAPIRejectsBadRoutes(t, ctx, api)
+
+	// Act
+	if err := b.Refresh(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	// Assert
+	assertSingleSourceFailureBoardView(t, b.Inspect(ctx, t1))
+}
+
+func mustMarshalBoardProto(t *testing.T, m proto.Message) []byte {
+	t.Helper()
+	raw, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func assertInspectControlCase(t *testing.T, cfg *factoryv1.BoardConfig, now time.Time, snapBytes, control []byte, readError bool, wantMode string) {
+	t.Helper()
+	ctx, state := context.Background(), store.NewMemory()
+	if _, err := state.Put(ctx, snapshotName, snapBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(ctx, cfg, state, &fakeAPI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control != nil {
+		if _, err := state.Put(ctx, "operating/control", control, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if readError {
+		b.state = failedStore{Store: state, read: true}
+	}
+	view := b.Inspect(ctx, now)
+	if view.GetMode() != wantMode || len(view.GetColumns()) != 4 || len(view.GetColumns()[0].GetCards()) != 1 {
+		t.Fatalf("mode=%q want=%q columns=%+v", view.GetMode(), wantMode, view.GetColumns())
+	}
+}
+
+func TestInspectControlMissingAndMalformedFailClosedWithPositiveControls(t *testing.T) {
+	cfg, now := testConfig(t), time.Now().UTC()
+	snapBytes := mustMarshalBoardProto(t, &factoryv1.BoardSnapshot{
+		CollectionTime: timestamppb.New(now),
+		Repositories: []*factoryv1.RepositoryObservation{{
+			Repository: "fictional/project", ObservationTime: timestamppb.New(now),
+			Items: []*factoryv1.BoardItem{{Key: "issue/1", Title: "Observed item", IssueNumber: 1, Status: "Ready"}},
+		}},
+	})
+	pausedBytes := mustMarshalBoardProto(t, &factoryv1.OperatingControl{Mode: factoryv1.OperatingControl_MODE_PAUSED, Reason: "hold"})
+	releasedBytes := mustMarshalBoardProto(t, &factoryv1.OperatingControl{Mode: factoryv1.OperatingControl_MODE_RELEASED, Reason: "release"})
+	cases := []struct {
+		name, wantMode string
+		control        []byte
+		readError      bool
+	}{
+		{name: "missing", wantMode: "PAUSED — control unavailable"},
+		{name: "malformed", control: []byte{0xff}, wantMode: "PAUSED — control unavailable"},
+		{name: "truncated", control: []byte{0x08}, wantMode: "PAUSED — control unavailable"},
+		{name: "store_read_error", readError: true, wantMode: "PAUSED — control unavailable"},
+		{name: "positive_paused", control: pausedBytes, wantMode: "PAUSED"},
+		{name: "positive_released", control: releasedBytes, wantMode: "RELEASED — board remains read-only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertInspectControlCase(t, cfg, now, snapBytes, tc.control, tc.readError, tc.wantMode)
+		})
 	}
 }

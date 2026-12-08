@@ -152,8 +152,13 @@ def build_editorial_suite(
     min_gif_frames: int = MIN_CHAPTER_GIF_FRAMES,
     width: int = FRAME_WIDTH,
     height: int = FRAME_HEIGHT,
+    **options,
 ) -> dict:
     """Compose CLI, Board, and full Software Factory editorial cuts, GIFs, Bright Ratios, and feature map."""
+    revision_url = options.pop("revision_url", "")
+    if options:
+        unexpected = ", ".join(sorted(options))
+        raise TypeError(f"Unexpected keyword argument(s): {unexpected}")
     verify_mod = _load_sibling("demo_verify", "verify.py")
     feature_mod = _load_sibling("demo_feature_map", "feature_map.py")
 
@@ -209,6 +214,7 @@ def build_editorial_suite(
     manifest = verify_mod.verify_directory(
         output_dir, decoder, media_tool, all_files, revision,
         run_url=run_url, artifact_url=artifact_url, prior_evidence_path=prior_evidence_path,
+        revision_url=revision_url,
     )
     manifest["chapters"] = full_report["chapters"]
     manifest["feature_map_file"] = "feature-scene-map.md"
@@ -222,7 +228,7 @@ def build_editorial_suite(
         encoding="utf-8",
     )
     (output_dir / "feature-scene-map.md").write_text(
-        feature_mod.render_feature_scene_map(manifest, chapters=full_report["chapters"], run_url=run_url),
+        feature_mod.render_feature_scene_map(manifest, chapters=full_report["chapters"], run_url=run_url, revision_url=revision_url),
         encoding="utf-8",
     )
     return manifest
@@ -234,6 +240,7 @@ def main() -> None:
     parser.add_argument("--decoder", required=True)
     parser.add_argument("--media-tool", default="")
     parser.add_argument("--revision", default="")
+    parser.add_argument("--revision-url", default="")
     parser.add_argument("--run-url", default="")
     parser.add_argument("--artifact-url", default="")
     parser.add_argument("--prior-evidence", type=Path, default=None)
@@ -243,6 +250,7 @@ def main() -> None:
     build_editorial_suite(
         args.directory, args.decoder, verify_mod._resolve_media_tool(args.media_tool),
         sha, run_url=args.run_url, artifact_url=args.artifact_url, prior_evidence_path=args.prior_evidence,
+        revision_url=args.revision_url,
     )
 
 

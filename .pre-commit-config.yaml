@@ -1,8 +1,9 @@
-# Git lifecycle hooks, run by prek (pinned in multitool.lock.json, installed
-# with `bazel run //tools/hooks:install`). Only `repo: local` hooks: no hook
-# repositories or language runtimes are ever downloaded. Every hook calls the
-# canonical catalogue in tools/quality/check.sh through a Bazel-built runner,
-# so the hooks, `bazel run //:check` and CI run the same code
+# Git lifecycle hooks, run by prek (pinned in .prek-version and multitool.lock.json,
+# installed with `bazel run //tools/hooks:install`). Uses `repo: builtin` fast
+# hygiene hooks and `repo: local` hooks: no external hook repositories or
+# language runtimes are ever downloaded. Every local hook calls the canonical
+# catalogue in tools/quality/check.sh through a Bazel-built runner, so the
+# hooks, `bazel run //:check` and CI run the same code
 # (//tools/hooks:parity_test proves the mapping is complete).
 #
 # Stages and budgets (measured by `bazel run //tools/hooks:timing`):
@@ -11,13 +12,24 @@
 #   pre-push    affected tests, drift, compat goal < 2 min
 #
 # Heavy, whole-workspace steps run once per invocation (pass_filenames:
-# false) so they are never re-launched per file batch.
+# false) or serially (require_serial: true) so Bazel invocations never contend
+# on the output base lock.
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 default_stages: [pre-commit]
 fail_fast: false
-minimum_pre_commit_version: "3.0.0"
+minimum_prek_version: "0.6.0"
 
 repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: check-yaml
+      - id: check-json
+        exclude: '(^|/)(testdata|fixtures?)/.*invalid.*\.json$'
+
   - repo: local
     hooks:
       # ---- pre-commit: staged files only, fast ----------------------------
@@ -26,25 +38,30 @@ repos:
         entry: tools/hooks/run.sh gate shell-format
         language: system
         files: '\.sh$'
+        require_serial: true
       - id: shell-lint
         name: shell-lint (shellcheck)
         entry: tools/hooks/run.sh gate shell-lint
         language: system
         files: '\.sh$'
+        require_serial: true
       - id: buildifier
         name: buildifier
         entry: tools/hooks/run.sh buildifier
         language: system
         files: '(BUILD\.bazel|MODULE\.bazel|\.bzl)$'
+        pass_filenames: false
       - id: proto-format
         name: proto-format (buf format)
         entry: tools/hooks/run.sh gate proto-format
         language: system
         files: '\.proto$'
+        require_serial: true
       - id: merge-markers
         name: merge-markers
         entry: tools/hooks/run.sh gate merge-markers
         language: system
+        require_serial: true
       - id: secrets
         name: secrets (gitleaks, staged diff)
         entry: tools/hooks/run.sh gate secrets
@@ -52,10 +69,12 @@ repos:
         # Filenames are passed so the gate scans the staged diff at commit
         # time; whole-history scanning belongs to pre-push and CI.
         pass_filenames: true
+        require_serial: true
       - id: spelling
         name: spelling (typos)
         entry: tools/hooks/run.sh gate spelling
         language: system
+        require_serial: true
       - id: no-dockerfile
         name: no-dockerfile (images come from //infra/image)
         entry: tools/hooks/run.sh gate no-dockerfile
@@ -65,17 +84,38 @@ repos:
         name: suppressions (allowlist only)
         entry: tools/hooks/run.sh gate suppressions
         language: system
-        files: '\.(go|proto|sh|bzl|bazel|ya?ml)$'
+        files: '\.(go|proto|sh|bzl|bazel|ya?ml|toml|shellcheckrc)$'
+        require_serial: true
       - id: go-format
         name: go-format (gofmt)
         entry: tools/hooks/run.sh gate go-format
         language: system
         files: '\.go$'
+        require_serial: true
       - id: complexity
-        name: complexity (cognitive <= 15)
+        name: complexity (cognitive <= 10)
         entry: tools/hooks/run.sh gate complexity
         language: system
         files: '\.go$'
+        require_serial: true
+      - id: python-ruff
+        name: python-ruff (ruff E,F,W,I,B,UP,C901,PLR,PT ratchet)
+        entry: tools/hooks/run.sh gate python-ruff
+        language: system
+        files: '(\.py$|^ruff\.toml$|^tools/quality/python_ruff_baseline\.txt$)'
+        require_serial: true
+      - id: go-lint
+        name: go-lint (golangci-lint complexity/exhaustive/revive/gosec/unused ratchet)
+        entry: tools/hooks/run.sh gate go-lint
+        language: system
+        files: '(\.go$|^\.golangci\.yml$|^tools/quality/golangci_lint_ratchet\.json$)'
+        require_serial: true
+      - id: ts-eslint
+        name: ts-eslint (ESLint complexity/depth/switch-exhaustiveness/vitest ratchet)
+        entry: tools/hooks/run.sh gate ts-eslint
+        language: system
+        files: '(^web/(app|client)/.*\.tsx?$|^tsconfig\.json$|^tools/quality/(eslint\.config\.mjs|tsconfig\.eslint\.json|ts_eslint_ratchet\.json)$)'
+        require_serial: true
 
       # ---- commit-msg ------------------------------------------------------
       - id: commit-message
@@ -95,6 +135,13 @@ repos:
       - id: workflow-policy
         name: workflow-policy (actionlint, zizmor, workflow-efficiency)
         entry: tools/hooks/run.sh gates actionlint zizmor workflow-efficiency
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: bazel-unused-targets
+        name: bazel-unused-targets (bazel query reachability)
+        entry: tools/hooks/run.sh gate bazel-unused-targets
         language: system
         stages: [pre-push]
         pass_filenames: false

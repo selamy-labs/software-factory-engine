@@ -1,0 +1,40 @@
+# Documented allowlist for the bazel-unused-targets reachability gate.
+# Format: <category> <//package:target> <justification>
+# Categories:
+#   entry-point     Genuine top-level build/run/deploy target invoked directly
+#                   by developers, hooks, or CI (not referenced by a *_test).
+#   macro-generated Implicit target synthesized by a third-party Starlark macro.
+#   legacy-unused   Pre-existing unreferenced target tracked for follow-up
+#                   deletion. New legacy-unused entries are forbidden.
+
+# --- Genuine entry points ----------------------------------------------------
+entry-point //:buildifier Interactive Starlark formatter (`bazel run //:buildifier`)
+entry-point //:check Canonical umbrella quality gate (`bazel run //:check`)
+entry-point //:coverage.check CI coverage-floor ratchet CLI (`bazel run //:coverage.check`)
+entry-point //infra/image:digests OCI image digest bundle for controller, publisher, and worker
+entry-point //infra/image:images OCI image build bundle for controller, publisher, and worker
+entry-point //infra/image:push_recording_poller OCI push entry point for recording-poller image
+entry-point //infra/image:push_recording_publisher OCI push entry point for recording-publisher image
+entry-point //infra/image:recording_poller_image.digest OCI digest output for recording-poller image
+entry-point //infra/image:recording_poller_tarball OCI tarball built by CI smoke test for recording-poller
+entry-point //infra/image:recording_publisher_image.digest OCI digest output for recording-publisher image
+entry-point //infra/image:recording_publisher_tarball OCI tarball built by CI smoke test for recording-publisher
+entry-point //infra/image:worker_tarball OCI tarball built for worker image smoke verification
+entry-point //tools/hooks:install Installs pinned prek git hooks (`bazel run //tools/hooks:install`)
+entry-point //tools/hooks:timing Measures prek hook stage timing (`bazel run //tools/hooks:timing`)
+
+# --- Macro-generated implicit targets ----------------------------------------
+macro-generated //proto/google/api:annotations_ts_types Implicit _types filegroup emitted by aspect_rules_ts ts_project macro
+macro-generated //proto/selamy/factory/v1:board_ts_types Implicit _types filegroup emitted by aspect_rules_ts ts_project macro
+macro-generated //web/app:app_types Implicit _types filegroup emitted by aspect_rules_ts ts_project macro
+macro-generated //web/client:client_test_types Implicit _types filegroup emitted by aspect_rules_ts ts_project macro
+macro-generated //web/client:client_types Implicit _types filegroup emitted by aspect_rules_ts ts_project macro
+
+# --- Pre-existing dead targets (ratchet: shrink only, never add) -------------
+legacy-unused //tools/deploy/ociimage:sources Pre-existing unreferenced :sources filegroup tracked for deletion
+legacy-unused //tools/deploy/staticelf:sources Pre-existing unreferenced :sources filegroup tracked for deletion
+legacy-unused //tools/deploy/staticelf:staticelf Legacy go_binary superseded by //infra/image:image_test (per BUILD comment)
+legacy-unused //tools/deploy:sources Pre-existing unreferenced :sources filegroup tracked for deletion
+legacy-unused //tools/quality/complexity:sources Pre-existing unreferenced :sources filegroup tracked for deletion
+legacy-unused //tools/quality/coverage_check:sources Pre-existing unreferenced :sources filegroup tracked for deletion
+legacy-unused //tools/quality:sources Pre-existing unreferenced :sources filegroup tracked for deletion

@@ -1,0 +1,146 @@
+# Ratchet baseline for the python-ruff gate (ruff.toml: E,F,W,I,B,UP,C901,PLR,PT;
+# max-complexity <= 10) across all tracked Python files.
+# Format:
+#   count  <repo-relative-path> <rule> <exact-count>
+#   metric <repo-relative-path> <rule> <max-value> <sum-of-values>
+# Ceilings may only tighten. New violations, complexity/size score increases,
+# new baseline entries, or stale entries whose actual count/score dropped fail the gate.
+count scripts/quality/controls.py E501 27
+count scripts/quality/controls.py I001 1
+count scripts/quality/controls.py PLR1714 1
+count scripts/quality/controls.py PLR2004 7
+count scripts/quality/controls.py UP017 1
+count scripts/quality/controls_test.py E501 24
+count scripts/quality/controls_test.py I001 1
+count scripts/quality/controls_test.py PLR2004 1
+count scripts/quality/controls_test.py PT009 11
+count scripts/quality/controls_test.py PT027 3
+count scripts/quality/controls_test.py UP017 1
+count scripts/quality/go_test_driver.py E501 3
+count scripts/quality/go_test_driver.py I001 1
+count tools/demo-recording/app_run.py E501 3
+count tools/demo-recording/app_run.py I001 1
+count tools/demo-recording/app_run.py PLR0913 5
+count tools/demo-recording/app_run.py PLR0917 3
+count tools/demo-recording/app_run.py PLR2004 4
+count tools/demo-recording/app_writer.py C901 1
+count tools/demo-recording/app_writer.py E501 27
+count tools/demo-recording/app_writer.py I001 1
+count tools/demo-recording/app_writer.py PLR0912 1
+count tools/demo-recording/app_writer.py PLR0913 1
+count tools/demo-recording/app_writer.py PLR0915 1
+count tools/demo-recording/app_writer.py PLR2004 3
+count tools/demo-recording/cli.py E501 74
+count tools/demo-recording/cli.py I001 1
+count tools/demo-recording/cli.py PLR0913 5
+count tools/demo-recording/cli.py PLR0917 5
+count tools/demo-recording/cli.py PLR2004 1
+count tools/demo-recording/cli.py UP006 9
+count tools/demo-recording/cli.py UP035 4
+count tools/demo-recording/cli.py UP045 5
+count tools/demo-recording/comment_renderer.py E501 16
+count tools/demo-recording/comment_renderer.py PLR0913 1
+count tools/demo-recording/comment_renderer.py PLR2004 1
+count tools/demo-recording/editorial.py E501 41
+count tools/demo-recording/editorial.py I001 1
+count tools/demo-recording/editorial.py PLR0913 2
+count tools/demo-recording/editorial.py PLR0917 2
+count tools/demo-recording/editorial.py UP006 3
+count tools/demo-recording/editorial.py UP035 3
+count tools/demo-recording/editorial.py UP045 3
+count tools/demo-recording/evidence_schema.py C901 1
+count tools/demo-recording/evidence_schema.py E501 16
+count tools/demo-recording/evidence_schema.py I001 1
+count tools/demo-recording/evidence_schema.py PLR0912 1
+count tools/demo-recording/evidence_schema.py PLR2004 5
+count tools/demo-recording/export_board.py E501 6
+count tools/demo-recording/feature_map.py E501 44
+count tools/demo-recording/feature_map.py UP006 2
+count tools/demo-recording/feature_map.py UP035 3
+count tools/demo-recording/gaps.py E501 32
+count tools/demo-recording/gaps.py F401 2
+count tools/demo-recording/gaps.py I001 1
+count tools/demo-recording/gaps.py PLR0915 1
+count tools/demo-recording/gaps.py UP006 4
+count tools/demo-recording/gaps.py UP035 3
+count tools/demo-recording/gaps.py UP045 2
+count tools/demo-recording/hosted.py B905 2
+count tools/demo-recording/hosted.py E501 26
+count tools/demo-recording/hosted.py I001 1
+count tools/demo-recording/hosted.py PLR0913 1
+count tools/demo-recording/hosted.py PLR0917 1
+count tools/demo-recording/hosted.py PLR2004 2
+count tools/demo-recording/hosted.py UP006 5
+count tools/demo-recording/hosted.py UP035 3
+count tools/demo-recording/hosted.py UP045 1
+count tools/demo-recording/pack_recordings.py E501 10
+count tools/demo-recording/pack_recordings.py PLR0913 1
+count tools/demo-recording/pack_recordings.py PLR0917 1
+count tools/demo-recording/publish_recording.py E501 5
+count tools/demo-recording/publish_recording.py PLR2004 1
+count tools/demo-recording/test_app_run.py E501 4
+count tools/demo-recording/test_app_run.py PT009 38
+count tools/demo-recording/test_app_run.py PT027 15
+count tools/demo-recording/test_app_writer.py C901 1
+count tools/demo-recording/test_app_writer.py E501 14
+count tools/demo-recording/test_app_writer.py PLR0911 1
+count tools/demo-recording/test_app_writer.py PLR0912 1
+count tools/demo-recording/test_app_writer.py PLR2004 1
+count tools/demo-recording/test_app_writer.py PT009 77
+count tools/demo-recording/test_app_writer.py PT018 1
+count tools/demo-recording/test_app_writer.py PT027 15
+count tools/demo-recording/test_app_writer.py UP017 1
+count tools/demo-recording/test_cli.py E501 34
+count tools/demo-recording/test_cli.py E702 9
+count tools/demo-recording/test_cli.py I001 1
+count tools/demo-recording/test_cli.py PLR2004 2
+count tools/demo-recording/test_cli.py PT009 25
+count tools/demo-recording/test_cli.py PT027 3
+count tools/demo-recording/test_gaps.py E501 14
+count tools/demo-recording/test_gaps.py F401 1
+count tools/demo-recording/test_gaps.py I001 1
+count tools/demo-recording/test_gaps.py PT009 6
+count tools/demo-recording/test_hosted.py E501 11
+count tools/demo-recording/test_hosted.py I001 1
+count tools/demo-recording/test_hosted.py PT009 4
+count tools/demo-recording/test_hosted.py PT027 2
+count tools/demo-recording/test_publish_recording.py E501 4
+count tools/demo-recording/test_publish_recording.py PT009 14
+count tools/demo-recording/test_publish_recording.py PT027 1
+count tools/demo-recording/test_story_evidence_publisher.py E501 19
+count tools/demo-recording/test_story_evidence_publisher.py I001 1
+count tools/demo-recording/test_story_evidence_publisher.py PT009 11
+count tools/demo-recording/test_story_evidence_publisher.py PT027 9
+count tools/demo-recording/test_verify.py E501 20
+count tools/demo-recording/test_verify.py F401 3
+count tools/demo-recording/test_verify.py I001 1
+count tools/demo-recording/test_verify.py PT009 20
+count tools/demo-recording/test_verify.py PT027 2
+count tools/demo-recording/verify.py E501 64
+count tools/demo-recording/verify.py I001 1
+count tools/demo-recording/verify.py PLR0913 1
+count tools/demo-recording/verify.py PLR0917 1
+count tools/demo-recording/verify.py PLR2004 1
+metric tools/demo-recording/app_run.py PLR0913 13 41
+metric tools/demo-recording/app_run.py PLR0917 9 21
+metric tools/demo-recording/app_writer.py C901 17 17
+metric tools/demo-recording/app_writer.py PLR0912 17 17
+metric tools/demo-recording/app_writer.py PLR0913 10 10
+metric tools/demo-recording/app_writer.py PLR0915 61 61
+metric tools/demo-recording/cli.py PLR0913 11 42
+metric tools/demo-recording/cli.py PLR0917 11 42
+metric tools/demo-recording/comment_renderer.py PLR0913 8 8
+metric tools/demo-recording/editorial.py PLR0913 10 17
+metric tools/demo-recording/editorial.py PLR0917 10 17
+metric tools/demo-recording/evidence_schema.py C901 21 21
+metric tools/demo-recording/evidence_schema.py PLR0912 20 20
+metric tools/demo-recording/gaps.py PLR0915 58 58
+metric tools/demo-recording/hosted.py PLR0913 7 7
+metric tools/demo-recording/hosted.py PLR0917 7 7
+metric tools/demo-recording/pack_recordings.py PLR0913 6 6
+metric tools/demo-recording/pack_recordings.py PLR0917 6 6
+metric tools/demo-recording/test_app_writer.py C901 17 17
+metric tools/demo-recording/test_app_writer.py PLR0911 8 8
+metric tools/demo-recording/test_app_writer.py PLR0912 17 17
+metric tools/demo-recording/verify.py PLR0913 9 9
+metric tools/demo-recording/verify.py PLR0917 9 9

@@ -124,7 +124,7 @@ class Fixture:
             "/pulls/8": self.pr,
             "/actions/runs/42": self.latest,
             "/actions/runs/44": self.gate,
-            "/actions/runs/44/attempts/2": self.gate,
+            f"/actions/runs/44/attempts/{self.gate['run_attempt']}": self.gate,
             "/actions/runs/42/attempts/2": self.run,
             "/git/commits/" + self.merge: self.commit,
         }[path.removeprefix("/repos/example/demo")]
@@ -353,6 +353,81 @@ class NativeBindingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newer recording workflow run"):
             self.load()
         self.assertFalse(self.fx.artifact_listed)
+
+    def test_base_advance_before_merge_refresh_blocks_publication(self):
+        self.fx.pr["base"]["sha"] = "f" * 40
+        err = None
+        try:
+            self.load(checkout_mode="merge")
+        except ValueError as exc:
+            err = exc
+        assert err is not None
+        assert "PR/head/base" in str(err)
+        assert not self.dest.exists()
+
+    def test_verify_current_rejects_stale_merge_or_newer_attempts(self):
+        self.fx.evidence["tested_sha"] = self.fx.merge
+        self.fx.pack()
+        gate_versions = {}
+        evidence, _, head, conclusion = self.load(
+            checkout_mode="merge",
+            required_workflow_ids=[11],
+            gate_versions=gate_versions,
+        )
+        base_args = dict(
+            repo=self.fx.repo,
+            pr_number=8,
+            run_id=42,
+            attempt=2,
+            workflow_id=9,
+            checkout_mode="merge",
+            required_workflow_ids=(11,),
+            expected_head=head,
+            expected_tested=evidence["tested_sha"],
+            expected_conclusion=conclusion,
+            expected_gate_versions=dict(gate_versions),
+        )
+        app_run.verify_current(self.fx, **base_args)
+
+        for change in ("base", "producer_attempt", "gate_attempt", "gate_running"):
+            with self.subTest(change=change):
+                self.fx = Fixture()
+                self.fx.evidence["tested_sha"] = self.fx.merge
+                self.fx.pack()
+                if change == "base":
+                    new_base = "f" * 40
+                    new_merge = "9" * 40
+                    self.fx.pr["base"]["sha"] = new_base
+                    self.fx.pr["merge_commit_sha"] = new_merge
+                    self.fx.run["pull_requests"][0]["base"]["sha"] = new_base
+                    self.fx.gate["pull_requests"][0]["base"]["sha"] = new_base
+                    self.fx.commit = dict(
+                        sha=new_merge,
+                        parents=[dict(sha=new_base), dict(sha=self.fx.head)],
+                    )
+                    orig_request = self.fx.request
+
+                    def req(
+                        method, path, payload=None, _orig=orig_request, _nm=new_merge
+                    ):
+                        if path.endswith("/git/commits/" + _nm):
+                            return self.fx.commit
+                        return _orig(method, path, payload)
+
+                    self.fx.request = req
+                elif change == "producer_attempt":
+                    self.fx.latest["run_attempt"] = 3
+                elif change == "gate_attempt":
+                    self.fx.gate["run_attempt"] = 3
+                elif change == "gate_running":
+                    self.fx.gate["run_attempt"] = 3
+                    self.fx.gate["status"] = "in_progress"
+                raised = False
+                try:
+                    app_run.verify_current(self.fx, **base_args)
+                except ValueError:
+                    raised = True
+                assert raised, f"expected ValueError for change={change}"
 
     def test_missing_required_pr_link_is_explicit(self):
         self.fx.run["pull_requests"] = []

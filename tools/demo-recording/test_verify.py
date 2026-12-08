@@ -117,7 +117,15 @@ class VerifyRecordingTests(unittest.TestCase):
             self.assertTrue((demo_dir / rec["gif_file"]).is_file())
             self.assertTrue((demo_dir / rec["video_file"]).is_file())
         comment = (demo_dir / "demo-evidence-comment.md").read_text(encoding="utf-8")
-        self.assertIn("`abcdef123456`", comment)
+        assert (
+            manifest["commit_url"]
+            == "https://github.com/selamy-labs/software-factory-engine/commit/abcdef123456"
+        )
+        link = (
+            "[`abcdef123456`]"
+            "(https://github.com/selamy-labs/software-factory-engine/commit/abcdef123456)"
+        )
+        self.assertIn(link, comment)
         self.assertIn("1.0000", comment)
         self.assertIn("![board-paused](board-paused.gif)", comment)
         self.assertIn("![cli](cli.gif)", comment)
@@ -183,7 +191,7 @@ class VerifyRecordingTests(unittest.TestCase):
 
         fmap = (demo_dir / "feature-scene-map.md").read_text(encoding="utf-8")
         comment = (demo_dir / "demo-evidence-comment.md").read_text(encoding="utf-8")
-        for token in ("001-US2", "002-Local-Pilot-Failure", "002-US5", "003-US1..3", "004-AS6", "004-A03", "specs/002-single-worker-batch-pilot/spec.md", "Runtime controls require an operator deployment policy", "`fedcba987654`"):
+        for token in ("001-US2", "002-Local-Pilot-Failure", "002-US5", "003-US1..3", "004-AS6", "004-A03", "specs/002-single-worker-batch-pilot/spec.md", "Runtime controls require an operator deployment policy", "[`fedcba987654`](https://github.com/selamy-labs/software-factory-engine/commit/fedcba987654)"):
             self.assertIn(token, fmap)
         self.assertIn("feature-scene-map.md", comment)
         self.assertIn("software-factory-walkthrough.gif", comment)

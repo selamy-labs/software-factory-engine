@@ -4,9 +4,12 @@ load("@npm//:defs.bzl", "npm_link_all_packages")
 
 exports_files([
     ".github/ISSUE_TEMPLATE/factory-task.yml",
+    ".golangci.yml",
     ".pre-commit-config.yaml",
+    ".prek-version",
     "MODULE.bazel",
     "MODULE.bazel.lock",
+    "multitool.lock.json",
     "buf.yaml",
     "specs/002-single-worker-batch-pilot/fixture-task.md",
     "specs/002-single-worker-batch-pilot/rubric.md",
@@ -17,6 +20,7 @@ exports_files([
     ".gitleaks.toml",
     "go.mod",
     "go.sum",
+    "ruff.toml",
 ])
 
 filegroup(
@@ -34,7 +38,10 @@ filegroup(
 filegroup(
     name = "ci_workflow",
     srcs = [".github/workflows/ci.yml"],
-    visibility = ["//tools/hooks:__pkg__"],
+    visibility = [
+        "//tools/demo-recording:__pkg__",
+        "//tools/hooks:__pkg__",
+    ],
 )
 
 # `bazel run //:buildifier` formats Starlark; `bazel test //:buildifier_test`
@@ -44,6 +51,7 @@ buildifier(
     exclude_patterns = ["./.git/*"],
     lint_mode = "fix",
     mode = "fix",
+    visibility = ["//tools/hooks:__pkg__"],
 )
 
 buildifier_test(

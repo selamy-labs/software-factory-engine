@@ -1,0 +1,9 @@
+# Standard Python quality configuration enforced by the python-ruff gate.
+# Pre-existing violations are ratcheted in tools/quality/python_ruff_baseline.txt.
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "C901", "PLR", "PT"]
+
+[lint.mccabe]
+max-complexity = 10
