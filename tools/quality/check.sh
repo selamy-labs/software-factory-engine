@@ -59,6 +59,7 @@ no-dockerfile       pre-commit  images are built by //infra/image, not a Dockerf
 actionlint          pre-push    GitHub Actions syntax
 zizmor              pre-push    GitHub Actions security audit
 workflow-efficiency pre-push    CI efficiency: job timeouts, PR-scoped cancellation, full-matrix reasons
+bazel-unused-targets pre-push   bazel query reachability over all first-party rule targets
 proto-lint          pre-push    buf lint (STANDARD)
 api-linter          pre-push    Google API linter over the descriptor set
 proto-breaking      ci-only     buf breaking (FILE) against the base commit
@@ -271,6 +272,163 @@ gate_zizmor() { "$(tool ZIZMOR)" --min-severity low --persona regular .github/wo
 # each with a reason, live in tools/quality/workflow_policy_baseline.txt.
 gate_workflow-efficiency() {
   "$(tool WORKFLOW_POLICY)" --workflows .github/workflows --baseline tools/quality/workflow_policy_baseline.txt
+}
+
+# Standard `bazel query` reachability gate over all first-party rule targets.
+# Every rule target must be reachable from a *_test target or a documented
+# entry-point in tools/quality/bazel_unused_targets_allowlist.txt.
+gate_bazel-unused-targets() {
+  local allowlist="tools/quality/bazel_unused_targets_allowlist.txt"
+  if [ ! -f "$allowlist" ]; then
+    printf 'bazel-unused-targets: allowlist missing: %s\n' "$allowlist" >&2
+    return 1
+  fi
+  local bazel_bin="${BAZEL_BIN:-}"
+  if [ -z "$bazel_bin" ]; then
+    bazel_bin=$(command -v bazelisk || command -v bazel || true)
+  fi
+  if [ -z "$bazel_bin" ] || [ ! -x "$bazel_bin" ]; then
+    printf 'bazel-unused-targets: bazelisk/bazel not found on PATH\n' >&2
+    return 1
+  fi
+  if [ -n "$base_sha" ] && git cat-file -e "${base_sha}:${allowlist}" 2>/dev/null; then
+    check_bazel_unused_allowlist_monotonic "$base_sha" "$allowlist" || return 1
+  fi
+  local parsed_tmp all_tmp test_unreached_tmp final_unreached_tmp qerr_tmp rc=0
+  parsed_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-parsed.XXXXXX") || return 1
+  all_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-all.XXXXXX") || {
+    rm -f "$parsed_tmp"
+    return 1
+  }
+  test_unreached_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-test.XXXXXX") || {
+    rm -f "$parsed_tmp" "$all_tmp"
+    return 1
+  }
+  final_unreached_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-final.XXXXXX") || {
+    rm -f "$parsed_tmp" "$all_tmp" "$test_unreached_tmp"
+    return 1
+  }
+  qerr_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-qerr.XXXXXX") || {
+    rm -f "$parsed_tmp" "$all_tmp" "$test_unreached_tmp" "$final_unreached_tmp"
+    return 1
+  }
+  # Validate allowlist syntax and extract normalized `<category> <label>` rows.
+  awk '
+    /^[[:space:]]*#/ || NF == 0 { next }
+    {
+      cat = $1
+      lbl = $2
+      if (NF < 3 || (cat != "entry-point" && cat != "macro-generated" && cat != "legacy-unused") || lbl !~ /^\/\/[a-zA-Z0-9_.\/-]*:[a-zA-Z0-9_.\/+-]+$/) {
+        printf "bazel-unused-targets: invalid allowlist entry: %s\n", $0 > "/dev/stderr"
+        failed = 1
+        next
+      }
+      if (lbl in seen) {
+        printf "bazel-unused-targets: duplicate allowlist target: %s\n", lbl > "/dev/stderr"
+        failed = 1
+        next
+      }
+      seen[lbl] = 1
+      print cat " " lbl
+    }
+    END { exit failed }
+  ' "$allowlist" >"$parsed_tmp" || rc=$?
+
+  local fp_expr='kind("rule", //...) except filter("^//:(node_modules|\.aspect_rules_js)", //...)'
+  if [ "$rc" -eq 0 ]; then
+    "$bazel_bin" query "$fp_expr" 2>"$qerr_tmp" | LC_ALL=C sort -u >"$all_tmp" || {
+      rc=$?
+      cat "$qerr_tmp" >&2
+    }
+  fi
+  if [ "$rc" -eq 0 ]; then
+    "$bazel_bin" query "let fp = ${fp_expr} in \$fp except deps(kind(\".*_test rule\", \$fp))" 2>"$qerr_tmp" | LC_ALL=C sort -u >"$test_unreached_tmp" || {
+      rc=$?
+      cat "$qerr_tmp" >&2
+    }
+  fi
+  if [ "$rc" -eq 0 ]; then
+    # Verify every entry-point exists and is not already covered by a *_test.
+    awk -v all_file="$all_tmp" -v test_file="$test_unreached_tmp" '
+      FILENAME == all_file { exists[$0] = 1; next }
+      FILENAME == test_file { unreached[$0] = 1; next }
+      $1 == "entry-point" {
+        if (!($2 in exists)) {
+          printf "bazel-unused-targets: stale entry-point (target does not exist): %s\n", $2 > "/dev/stderr"
+          failed = 1
+        } else if (!($2 in unreached)) {
+          printf "bazel-unused-targets: stale entry-point (already reached by tests): %s\n", $2 > "/dev/stderr"
+          failed = 1
+        }
+      }
+      END { exit failed }
+    ' "$all_tmp" "$test_unreached_tmp" "$parsed_tmp" || rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then
+    local roots_expr='kind(".*_test rule", $fp)' cat lbl
+    while read -r cat lbl; do
+      if [ "$cat" = "entry-point" ]; then
+        roots_expr+=" + ${lbl}"
+      fi
+    done <"$parsed_tmp"
+    "$bazel_bin" query "let fp = ${fp_expr} in \$fp except deps(${roots_expr})" 2>"$qerr_tmp" | LC_ALL=C sort -u >"$final_unreached_tmp" || {
+      rc=$?
+      cat "$qerr_tmp" >&2
+    }
+  fi
+  if [ "$rc" -eq 0 ]; then
+    awk -v parsed_file="$parsed_tmp" '
+      FILENAME == parsed_file {
+        if ($1 == "macro-generated" || $1 == "legacy-unused") {
+          allowed[$2] = $1
+        }
+        next
+      }
+      NF > 0 {
+        actual[$0] = 1
+        if (!($0 in allowed)) {
+          printf "bazel-unused-targets: unreferenced Bazel target: %s\n", $0 > "/dev/stderr"
+          failed = 1
+        }
+      }
+      END {
+        for (lbl in allowed) {
+          if (!(lbl in actual)) {
+            printf "bazel-unused-targets: stale %s allowlist entry (now reachable or deleted): %s\n", allowed[lbl], lbl > "/dev/stderr"
+            failed = 1
+          }
+        }
+        exit failed
+      }
+    ' "$parsed_tmp" "$final_unreached_tmp" || rc=$?
+  fi
+  rm -f "$parsed_tmp" "$all_tmp" "$test_unreached_tmp" "$final_unreached_tmp" "$qerr_tmp"
+  return "$rc"
+}
+
+check_bazel_unused_allowlist_monotonic() {
+  local base_ref="$1" allowlist="$2" base_tmp rc=0
+  base_tmp=$(mktemp "${TMPDIR:-/tmp}/bazel-unused-base.XXXXXX") || return 1
+  if ! git show "${base_ref}:${allowlist}" >"$base_tmp"; then
+    rm -f "$base_tmp"
+    return 1
+  fi
+  awk -v base_file="$base_tmp" '
+    /^[[:space:]]*#/ || NF == 0 { next }
+    FILENAME == base_file {
+      if ($1 == "legacy-unused" && NF >= 3) old_legacy[$2] = 1
+      next
+    }
+    $1 == "legacy-unused" && NF >= 3 {
+      if (!($2 in old_legacy)) {
+        printf "bazel-unused-targets: new legacy-unused allowlist entry forbidden: %s\n", $2 > "/dev/stderr"
+        failed = 1
+      }
+    }
+    END { exit failed }
+  ' "$base_tmp" "$allowlist" || rc=$?
+  rm -f "$base_tmp"
+  return "$rc"
 }
 
 gate_proto-lint() { "$(tool BUF)" lint; }
