@@ -18,6 +18,7 @@ go_library(
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/timestamppb",
     ],
@@ -35,6 +36,9 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":testfixture_lib"],
     deps = [
+        "//bff",
+        "//core",
+        "//internal/store",
         "//proto/selamy/factory/v1:factory_go_proto",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//metadata",
