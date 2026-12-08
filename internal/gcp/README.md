@@ -2,8 +2,7 @@
 
 **Purpose.** The controller's real adapters for the three
 `internal/credentials` ports, on nothing beyond the modules already in
-`go.mod` (contracts/infrastructure.md *Credential handoff*, FR-007,
-FR-026):
+`go.mod` (FR-007, FR-026):
 
 - `Signer` (`credentials.Signer`): V4 signed URLs via
   `storage.SignedURL` with `SignBytes` calling the IAM Credentials REST
@@ -38,8 +37,7 @@ FR-026):
   in-memory object store), and returned as a v2 bundle stream written
   by hand: `# v2 git bundle`, `<sha> refs/heads/factory-source`, a blank
   line, then the pack read from the staged file (no second copy); closing
-  the stream removes the file. On Cloud Run the staged file is in memory
-  (contracts/infrastructure.md, *Controller memory*).
+  the stream removes the file. On Cloud Run the staged file is in memory.
 - Identity sources: `Metadata` (`AccessToken`, `Email` from the Compute
   metadata server) and `SecretManager` (`SecretReader` over the REST
   `:access` endpoint, `latest` when the reference names no version).

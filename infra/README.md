@@ -1,6 +1,6 @@
 # Infrastructure
 
-- [`image/`](image/) builds and tests the worker, controller, and publisher OCI images.
+- [`image/`](image/) builds and tests the controller, publisher, recording publisher, recording poller, and worker OCI images.
 - [`profiles/`](profiles/) provides synthetic configuration for the credentialless tests.
 - [`deploy/`](deploy/) contains offline examples of the build and release contracts.
 
