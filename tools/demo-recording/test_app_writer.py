@@ -24,6 +24,7 @@ class GitHub:
 
     def __init__(self):
         self.head = "a" * 40
+        self.merge = "b" * 40
         self.tip = None
         self.server_time = 1_735_000_000
         self.committed_at = {}
@@ -35,6 +36,7 @@ class GitHub:
         self.lose_post_reply = False
         self.block_post = False
         self.fail_recheck = False
+        self.fail_merge_recheck = False
         self.pr_checks = 0
 
     def pages(self, path):
@@ -50,12 +52,22 @@ class GitHub:
         with self.lock:
             return self._request(method, path, payload)
 
+    def _get_pull_12(self):
+        recheck_call = 2
+        self.pr_checks += 1
+        if self.fail_recheck and self.pr_checks == recheck_call:
+            self.head = "c" * 40
+        if self.fail_merge_recheck and self.pr_checks == recheck_call:
+            self.merge = "d" * 40
+        return {
+            "head": {"sha": self.head},
+            "merge_commit_sha": self.merge,
+            "state": "open",
+        }
+
     def _request(self, method, path, payload):
         if (method, path) == ("GET", "/pulls/12"):
-            self.pr_checks += 1
-            if self.fail_recheck and self.pr_checks == 2:
-                self.head = "c" * 40
-            return {"head": {"sha": self.head}, "state": "open"}
+            return self._get_pull_12()
         if path.startswith("/git/ref/"):
             assert path == "/git/ref/heads/demo-evidence/pr-12"
             if self.tip is None:
@@ -129,11 +141,43 @@ class PublicationTest(unittest.TestCase):
             self.story[kind] = name
             self.story[kind + "_sha256"] = hashlib.sha256(data).hexdigest()
 
-    def publish(self, run="100", attempt=1, start="2025-01-23T00:00:00Z", *, stories=None, conclusion="success", gate_versions=None):
-        e = dict(schema_version="v1", repo="example/engine", pr_number=12, pr_head_sha=self.api.head,
-                 tested_sha="b" * 40, run_id=run, run_attempt=attempt, stories=[self.story] if stories is None else stories)
-        return app_writer.publish(self.api, "example/engine", 12, e, self.root, app_id=42,
-                                  run_created_at=start, current_head=self.api.head, conclusion=conclusion, gate_versions=gate_versions)
+    def publish(
+        self,
+        run="100",
+        attempt=1,
+        start="2025-01-23T00:00:00Z",
+        *,
+        stories=None,
+        conclusion="success",
+        **options,
+    ):
+        gate_versions = options.pop("gate_versions", None)
+        tested_sha = options.pop("tested_sha", None)
+        freshness_check = options.pop("freshness_check", None)
+        assert not options, f"unexpected options: {options}"
+        e = dict(
+            schema_version="v1",
+            repo="example/engine",
+            pr_number=12,
+            pr_head_sha=self.api.head,
+            tested_sha=self.api.merge if tested_sha is None else tested_sha,
+            run_id=run,
+            run_attempt=attempt,
+            stories=[self.story] if stories is None else stories,
+        )
+        return app_writer.publish(
+            self.api,
+            "example/engine",
+            12,
+            e,
+            self.root,
+            app_id=42,
+            run_created_at=start,
+            current_head=self.api.head,
+            conclusion=conclusion,
+            gate_versions=gate_versions,
+            freshness_check=freshness_check,
+        )
 
     def test_failed_and_unfilmed_heads_demote_old_media_in_place(self):
         first = self.publish()
@@ -342,6 +386,84 @@ class PublicationTest(unittest.TestCase):
             self.publish()
         self.assertEqual(self.api.comments, [])
         self.assertEqual(self.publish("101")["status"], "published")
+
+    def test_merge_change_relinquishes_unwritten_reservation(self):
+        self.api.fail_merge_recheck = True
+        err = None
+        try:
+            self.publish()
+        except ValueError as exc:
+            err = exc
+        assert err is not None
+        assert "test merge changed" in str(err)
+        assert self.api.comments == []
+        assert self.publish("101")["status"] == "published"
+
+    def test_freshness_failure_relinquishes_unwritten_reservation(self):
+        fail_on_call = 2
+        for err in (
+            ValueError("a newer recording workflow run or attempt exists"),
+            TimeoutError("transient github error"),
+            HTTPError("/actions/runs/100", 502, "bad gateway", {}, None),
+        ):
+            with self.subTest(exc=type(err).__name__):
+                self.api = GitHub()
+                calls = 0
+
+                def check(err=err):
+                    nonlocal calls
+                    calls += 1
+                    if calls == fail_on_call:
+                        raise err
+
+                caught = False
+                try:
+                    self.publish(freshness_check=check)
+                except type(err):
+                    caught = True
+                assert caught
+                assert calls == fail_on_call
+                assert self.api.comments == []
+                assert self.publish("101")["status"] == "published"
+
+    def test_recreate_relinquishes_on_stale_merge_or_freshness_failure(self):
+        fail_on_call = 2
+        self.publish()
+        self.api.comments.pop()
+        self.api.pr_checks = 0
+        self.api.fail_merge_recheck = True
+        merge_err = None
+        try:
+            self.publish(tested_sha="b" * 40)
+        except ValueError as exc:
+            merge_err = exc
+        assert merge_err is not None
+        assert "test merge changed" in str(merge_err)
+        assert self.api.comments == []
+        self.api.fail_merge_recheck = False
+        for err in (
+            ValueError(
+                "required workflow run or attempt changed before publication"
+            ),
+            HTTPError("/actions/runs/5", 502, "bad gateway", {}, None),
+        ):
+            with self.subTest(exc=type(err).__name__):
+                calls = 0
+
+                def check(err=err):
+                    nonlocal calls
+                    calls += 1
+                    if calls == fail_on_call:
+                        raise err
+
+                caught = False
+                try:
+                    self.publish(freshness_check=check)
+                except type(err):
+                    caught = True
+                assert caught
+                assert self.api.comments == []
+        assert self.publish("101")["status"] == "published"
 
     def test_two_processes_can_only_create_one_comment(self):
         from concurrent.futures import ThreadPoolExecutor

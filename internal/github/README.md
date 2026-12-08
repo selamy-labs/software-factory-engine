@@ -3,7 +3,7 @@
 **Purpose.** The two GitHub ports of the factory and their one adapter.
 `Reader` is what intake needs (FR-001, FR-002, FR-004, FR-005a): App
 installation, one issue, branch existence, default branch head.
-`Publisher` is what the publisher needs (contracts/publication.md): branch
+`Publisher` is what the publisher needs: branch
 head, a commit's recursive tree, a plain fast-forward push, draft pull
 requests, readiness, the consolidated comment, feedback events, the
 protected check run, and the squash merge. `Client` implements both over
@@ -64,8 +64,7 @@ against a real repository when `FACTORY_GITHUB_TEST_REPO`,
 
 - `Client.InstallationToken(ctx, owner, repo)` is the one exported path
   to a token, for one caller: the controller's server-side source
-  bundler (`internal/gcp.SourceBundler`, contracts/infrastructure.md
-  *Credential handoff* step 1), which uses the reader App's token as the
+  bundler (`internal/gcp.SourceBundler`), which uses the reader App's token as the
   BasicAuth password of its fetch. The token stays in the controller
   process and never reaches a record, an artifact, a log or a worker.
 

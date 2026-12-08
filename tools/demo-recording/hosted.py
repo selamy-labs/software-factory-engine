@@ -134,21 +134,21 @@ HOSTED_SCENARIOS: List[Dict[str, str]] = [
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
     {
-        "title": "hosted 14 open gap single source fails preserves healthy source",
+        "title": "hosted 14 single source fails preserves healthy source",
         "id": "hosted-14-single-source-failure",
-        "checklist_row": "Open gap · one source fails",
+        "checklist_row": "One source fails",
         "layout": "desktop (1280x720)",
-        "receipt_kind": "accepted_correlated",
-        "status": "open_gap_verified_fixture",
+        "receipt_kind": "single_source_failure_correlated",
+        "status": "implemented",
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
     {
-        "title": "hosted 15 open gap missing and malformed pause control fail closed",
+        "title": "hosted 15 missing and malformed pause control fail closed",
         "id": "hosted-15-control-missing-malformed",
-        "checklist_row": "Open gap · missing or malformed pause control",
+        "checklist_row": "Missing or malformed pause control fails closed",
         "layout": "desktop (1280x720)",
-        "receipt_kind": "accepted_correlated",
-        "status": "open_gap_verified_fixture",
+        "receipt_kind": "control_fail_closed_phases",
+        "status": "implemented",
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
 ]
@@ -211,22 +211,31 @@ def validate_wire_receipt(scenario_id: str, receipt: Mapping[str, Any], expected
         return _validate_phone_signout(scenario_id, receipt)
     if expected_kind == "degraded_recovered":
         return _validate_degraded_recovered(scenario_id, http_resps, owner_recs)
+    if expected_kind == "single_source_failure_correlated":
+        return _validate_single_source_failure(scenario_id, receipt)
+    if expected_kind == "control_fail_closed_phases":
+        return _validate_control_fail_closed_phases(scenario_id, receipt)
     raise ValueError(f"{scenario_id}: unsupported receipt kind {expected_kind!r}")
 
 
-def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+def _correlate_accepted_receipts(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     ok_reqs = [r for r in http_resps if r.get("status") == 200]
     if not ok_reqs:
         raise ValueError(f"{scenario_id}: no HTTP 200 Connect InspectBoard responses")
     by_id = {w.get("request_id"): w for w in owner_recs if w.get("request_id")}
-    matched_ids: List[str] = []
+    matched: List[Mapping[str, Any]] = []
     for req in ok_reqs:
         rid = req.get("requestId", "")
         owner = by_id.get(rid)
         if not rid or owner is None or owner.get("outcome") != "accepted" or owner.get("grpc_code") != "OK":
             raise ValueError(f"{scenario_id}: missing correlated OK owner receipt for X-Request-Id {rid!r}")
-        matched_ids.append(rid)
-    return f"owner seq={[w.get('seq') for w in owner_recs]} request_ids={matched_ids} mode={owner_recs[-1].get('mode')!r}"
+        matched.append(owner)
+    return matched
+
+
+def _validate_accepted_correlated(scenario_id: str, http_resps: Sequence[Mapping[str, Any]], owner_recs: Sequence[Mapping[str, Any]]) -> str:
+    matched = _correlate_accepted_receipts(scenario_id, http_resps, owner_recs)
+    return f"owner seq={[w.get('seq') for w in matched]} request_ids={[w.get('request_id') for w in matched]} mode={matched[-1].get('mode')!r}"
 
 
 def _validate_phone_signout(scenario_id: str, receipt: Mapping[str, Any]) -> str:
@@ -247,6 +256,163 @@ def _validate_degraded_recovered(scenario_id: str, http_resps: Sequence[Mapping[
         if not req.get("requestId") or req.get("requestId") != owner.get("request_id"):
             raise ValueError(f"{scenario_id}: mismatched recovery request_id {req} vs {owner}")
     return f"correlated sequence {[w.get('request_id') + ':' + w.get('outcome') for w in owner_recs]}"
+
+
+def _validate_single_source_failure(
+    scenario_id: str, receipt: Mapping[str, Any]
+) -> str:
+    if "openGapOwner" in receipt:
+        raise ValueError(
+            f"{scenario_id}: openGapOwner shortcut is not allowed on implemented "
+            "scenario"
+        )
+    healthy = receipt.get("healthyControl")
+    failure = receipt.get("singleSourceFailure")
+    if not isinstance(healthy, Mapping) or not isinstance(failure, Mapping):
+        raise ValueError(
+            f"{scenario_id}: missing healthyControl or singleSourceFailure phase "
+            "receipt"
+        )
+    h_matched = _correlate_accepted_receipts(
+        f"{scenario_id}.healthyControl",
+        healthy.get("httpResponses", []),
+        healthy.get("ownerReceipts", []),
+    )
+    f_matched = _correlate_accepted_receipts(
+        f"{scenario_id}.singleSourceFailure",
+        failure.get("httpResponses", []),
+        failure.get("ownerReceipts", []),
+    )
+    for h_rec in h_matched:
+        h_sources = {
+            s.get("repository"): s.get("status", "")
+            for s in h_rec.get("sources", [])
+        }
+        if (
+            "observed" not in h_sources.get("fictional/project", "")
+            or "observed" not in h_sources.get("fictional/second", "")
+        ):
+            raise ValueError(
+                f"{scenario_id}: healthyControl sources not both observed: {h_sources}"
+            )
+        h_calls = h_rec.get("fake_calls", [])
+        proj_ok = any(
+            c.get("repository") == "fictional/project" and c.get("outcome") == "ok"
+            for c in h_calls
+        )
+        sec_ok = any(
+            c.get("repository") == "fictional/second" and c.get("outcome") == "ok"
+            for c in h_calls
+        )
+        if not proj_ok or not sec_ok or any(c.get("outcome") != "ok" for c in h_calls):
+            raise ValueError(
+                f"{scenario_id}: healthyControl fake_calls invalid: {h_calls}"
+            )
+    stale_msg = "stale — refresh unavailable or incomplete"
+    for f_rec in f_matched:
+        f_sources = {
+            s.get("repository"): s.get("status", "")
+            for s in f_rec.get("sources", [])
+        }
+        if (
+            "observed" not in f_sources.get("fictional/project", "")
+            or stale_msg not in f_sources.get("fictional/second", "")
+        ):
+            raise ValueError(
+                f"{scenario_id}: singleSourceFailure sources unexpected: {f_sources}"
+            )
+        f_calls = f_rec.get("fake_calls", [])
+        proj_ok = any(
+            c.get("repository") == "fictional/project" and c.get("outcome") == "ok"
+            for c in f_calls
+        )
+        proj_bad = any(
+            c.get("repository") == "fictional/project" and c.get("outcome") != "ok"
+            for c in f_calls
+        )
+        sec_fail = any(
+            c.get("repository") == "fictional/second"
+            and c.get("outcome") == "failed"
+            for c in f_calls
+        )
+        if not proj_ok or proj_bad or not sec_fail:
+            raise ValueError(
+                f"{scenario_id}: singleSourceFailure fake_calls invalid: {f_calls}"
+            )
+    h_ids = [r.get("request_id") for r in h_matched]
+    f_ids = [r.get("request_id") for r in f_matched]
+    return (
+        f"healthy req={h_ids} (both ok) -> failure req={f_ids} "
+        "(fictional/project ok, fictional/second fake failed)"
+    )
+
+
+def _validate_control_fail_closed_phases(
+    scenario_id: str, receipt: Mapping[str, Any]
+) -> str:
+    if "openGapOwner" in receipt:
+        raise ValueError(f"{scenario_id}: openGapOwner shortcut must be removed")
+    phases = receipt.get("phases")
+    if not isinstance(phases, Mapping):
+        raise ValueError(f"{scenario_id}: missing phases map in control receipt")
+    expected = (
+        ("missing", "film-control-missing", "missing", "PAUSED — control unavailable"),
+        (
+            "malformed",
+            "film-control-malformed",
+            "malformed",
+            "PAUSED — control unavailable",
+        ),
+        (
+            "positive_released",
+            "film-released",
+            "released",
+            "RELEASED — board remains read-only",
+        ),
+    )
+    seen_files = set()
+    summaries: list[str] = []
+    for key, want_scene, want_control, want_mode in expected:
+        phase = phases.get(key)
+        if not isinstance(phase, Mapping):
+            raise ValueError(
+                f"{scenario_id}: missing required control phase {key!r}"
+            )
+        receipt_file = phase.get("receiptFile", "")
+        if (
+            not isinstance(receipt_file, str)
+            or not receipt_file
+            or receipt_file in seen_files
+        ):
+            raise ValueError(
+                f"{scenario_id}: phase {key!r} must use an isolated receiptFile, "
+                f"got {receipt_file!r}"
+            )
+        seen_files.add(receipt_file)
+        if phase.get("scene") != want_scene or phase.get("control") != want_control:
+            raise ValueError(
+                f"{scenario_id}: phase {key!r} scene/control mismatch: "
+                f"{phase.get('scene')!r}/{phase.get('control')!r}"
+            )
+        http_resps = phase.get("httpResponses", [])
+        owner_recs = phase.get("ownerReceipts", [])
+        _validate_accepted_correlated(f"{scenario_id}:{key}", http_resps, owner_recs)
+        for owner in owner_recs:
+            if (
+                owner.get("scene") != want_scene
+                or owner.get("control") != want_control
+                or owner.get("mode") != want_mode
+            ):
+                raise ValueError(
+                    f"{scenario_id}: phase {key!r} owner receipt mismatch: "
+                    f"scene={owner.get('scene')!r} control={owner.get('control')!r} "
+                    f"mode={owner.get('mode')!r}"
+                )
+        seqs = [w.get("seq") for w in owner_recs]
+        summaries.append(
+            f"{key}(seq={seqs}, file={receipt_file}, mode={want_mode!r})"
+        )
+    return "; ".join(summaries)
 
 
 def _transcode_and_measure_mp4(mp4_encoder: str, src_webm: Path, mp4_path: Path, media_tool: str) -> Dict[str, Any]:
@@ -280,23 +446,9 @@ def _transcode_and_measure_mp4(mp4_encoder: str, src_webm: Path, mp4_path: Path,
         return json.loads(res.stdout)
 
 
-def verify_hosted_archive(
-    archive: Path,
-    destination: Path,
-    decoder: str,
-    media_tool: str,
-    revision: str,
-    run_url: str = "",
-    mp4_encoder: str = "",
-) -> Dict[str, Any]:
-    """Export all hosted story scenarios, validate wire receipts, decode videos, and emit manifest + markdown."""
-    verify_mod = _load_sibling("demo_verify", "verify.py")
-    destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    receipts_by_id: Dict[str, Dict[str, Any]] = {}
-    receipt_summaries: Dict[str, str] = {}
+def _extract_hosted_scenarios(archive: Path, destination: Path) -> dict[str, str]:
+    receipt_summaries: dict[str, str] = {}
     seen_ids = set()
-
     with ZipFile(archive) as bundle:
         report = json.loads(bundle.read("report.json"))
         for suite in report["suites"]:
@@ -306,20 +458,31 @@ def verify_hosted_archive(
                     continue
                 sid = meta["id"]
                 results = spec.get("tests", [{}])[0].get("results", [])
-                if len(results) != 1 or results[0].get("status") != "passed" or sid in seen_ids:
-                    raise ValueError(f"Expected exactly one passing run for hosted scenario {sid}")
+                if (
+                    len(results) != 1
+                    or results[0].get("status") != "passed"
+                    or sid in seen_ids
+                ):
+                    raise ValueError(
+                        f"Expected exactly one passing run for hosted scenario {sid}"
+                    )
                 attachments = {a["name"]: a for a in results[0].get("attachments", [])}
                 if "video" not in attachments or "wire-receipt" not in attachments:
-                    raise ValueError(f"Hosted scenario {sid} missing required video or wire-receipt attachment")
+                    raise ValueError(
+                        f"Hosted scenario {sid} missing required video or "
+                        "wire-receipt attachment"
+                    )
                 video_bytes = _read_zip_attachment(bundle, attachments["video"])
                 if not video_bytes:
                     raise ValueError(f"Empty video attachment for {sid}")
                 (destination / f"{sid}.webm").write_bytes(video_bytes)
-                receipt = json.loads(_read_zip_attachment(bundle, attachments["wire-receipt"]).decode("utf-8"))
+                raw_receipt = _read_zip_attachment(bundle, attachments["wire-receipt"])
+                receipt = json.loads(raw_receipt.decode("utf-8"))
                 summary = validate_wire_receipt(sid, receipt, meta["receipt_kind"])
                 receipt_path = destination / f"{sid}.receipt.json"
-                receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-                receipts_by_id[sid] = receipt
+                receipt_path.write_text(
+                    json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
+                )
                 receipt_summaries[sid] = summary
                 seen_ids.add(sid)
 
@@ -327,9 +490,42 @@ def verify_hosted_archive(
     if seen_ids != expected_ids:
         missing = sorted(expected_ids - seen_ids)
         raise ValueError(f"Missing required hosted story scenario(s): {missing}")
+    return receipt_summaries
+
+
+def verify_hosted_archive(
+    archive: Path,
+    destination: Path,
+    decoder: str,
+    media_tool: str,
+    revision: str,
+    run_url: str = "",
+    mp4_encoder: str = "",
+    **options: Any,
+) -> dict[str, Any]:
+    """Export hosted story scenarios, validate receipts, decode videos, emit report."""
+    revision_url: str = options.pop("revision_url", "")
+    public_fixture_result: Path | None = options.pop("public_fixture_result", None)
+    if options:
+        raise TypeError(f"Unexpected keyword argument(s): {sorted(options)}")
+    verify_mod = _load_sibling("demo_verify", "verify.py")
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    receipt_summaries = _extract_hosted_scenarios(archive, destination)
 
     webm_files = [f"{item['id']}.webm" for item in HOSTED_SCENARIOS]
-    manifest = verify_mod.verify_directory(destination, decoder, media_tool, webm_files, revision, run_url=run_url)
+    manifest = verify_mod.verify_directory(
+        destination,
+        decoder,
+        media_tool,
+        webm_files,
+        revision,
+        run_url=run_url,
+        revision_url=revision_url,
+    )
+    if public_fixture_result is not None:
+        raw_pub = Path(public_fixture_result).read_text(encoding="utf-8")
+        manifest["public_fixture"] = json.loads(raw_pub)
     for rec, meta in zip(manifest["recordings"], HOSTED_SCENARIOS):
         sid = meta["id"]
         rec["checklist_row"] = meta["checklist_row"]
@@ -340,7 +536,9 @@ def verify_hosted_archive(
         rec["wire_receipt_summary"] = receipt_summaries[sid]
         if mp4_encoder:
             mp4_path = destination / f"{sid}.mp4"
-            mp4_bright = _transcode_and_measure_mp4(mp4_encoder, destination / rec["video_file"], mp4_path, media_tool)
+            mp4_bright = _transcode_and_measure_mp4(
+                mp4_encoder, destination / rec["video_file"], mp4_path, media_tool
+            )
             rec["mp4_file"] = mp4_path.name
             rec["mp4_bytes"] = mp4_path.stat().st_size
             rec["mp4_sha256"] = hashlib.sha256(mp4_path.read_bytes()).hexdigest()
@@ -349,7 +547,9 @@ def verify_hosted_archive(
 
     manifest_path = destination / "hosted-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (destination / "hosted-evidence-comment.md").write_text(render_hosted_comment(manifest), encoding="utf-8")
+    (destination / "hosted-evidence-comment.md").write_text(
+        render_hosted_comment(manifest), encoding="utf-8"
+    )
     return manifest
 
 
@@ -357,12 +557,16 @@ def render_hosted_comment(manifest: Mapping[str, Any]) -> str:
     """Render compact GitHub proof markdown mapping every #48/#50 hosted story to MP4/GIF/Bright Ratio/wire receipt."""
     sha = manifest["commit"]
     run_url = manifest.get("run_url", "")
+    commit_url = manifest.get("commit_url", "")
+    if not commit_url and run_url and "/actions/runs/" in run_url and sha:
+        commit_url = f"{run_url.split('/actions/runs/', 1)[0].rstrip('/')}/commit/{sha}"
+    rev_cell = f"[`{sha}`]({commit_url})" if commit_url else f"`{sha}`"
     run_cell = f"[CI run]({run_url})" if run_url else "local"
     lines = [
         "<!-- hosted-board-story-proof -->",
         f"### Hosted Operating Board Proof — Revision `{sha}`",
         "",
-        f"- **Tested checkout SHA**: `{sha}` ({run_cell})",
+        f"- **Tested checkout SHA**: {rev_cell} ({run_cell})",
         "- **Transport**: Real React/Connect `BoardService.InspectBoard` -> real Go `bff.ServeWithClient` -> real loopback gRPC owner",
         "",
         "| Checklist Row | Layout | Status | Acceptance spec | Bright Ratio | Media | Wire / Zero-Call Receipt |",
@@ -376,6 +580,39 @@ def render_hosted_comment(manifest: Mapping[str, Any]) -> str:
             f"| {rec['checklist_row']} | {rec['layout']} | `{rec['status']}` | {rec['acceptance_spec']} | "
             f"`{ratio}` ({frames}f) | `{video}`, `{rec['gif_file']}` | {rec['wire_receipt_summary']} |"
         )
+    pub = manifest.get("public_fixture")
+    if isinstance(pub, Mapping):
+        default_run = pub.get("default_run", {})
+        owner_run = pub.get("instrumented_owner_run", {})
+        receipt = owner_run.get("wire_receipt", {})
+        missing_cfg = pub.get("missing_config_check")
+        idx_st = default_run.get("index_status")
+        unauth_st = default_run.get("unauth_status")
+        auth_st = default_run.get("auth_status")
+        lines.extend([
+            "",
+            "#### Clean-Checkout Public Fixture Result "
+            "(Zero Optional Flags, No Org Secrets)",
+            "",
+            f"- **Zero-flag default launch (`//bff/testfixture`)**: "
+            f"`GET /` -> HTTP `{idx_st}`, "
+            f"unauthenticated `InspectBoard` -> HTTP `{unauth_st}`, "
+            f"authenticated `InspectBoard` -> HTTP `{auth_st}` "
+            f"(`mode={default_run.get('mode')}`, "
+            f"columns={default_run.get('columns')})",
+            f"- **Instrumented fake gRPC owner receipt**: "
+            f"`seq={receipt.get('seq')}`, "
+            f"`request_id={receipt.get('request_id')}`, "
+            f"`outcome={receipt.get('outcome')}`, "
+            f"`grpc_code={receipt.get('grpc_code')}`",
+        ])
+        if isinstance(missing_cfg, Mapping):
+            stderr_msg = missing_cfg.get("stderr", "").strip()
+            lines.append(
+                f"- **Missing private config (`//cmd/factoryboard`)**: "
+                f"exited `{missing_cfg.get('exit_code')}` with actionable guidance "
+                f"(`{stderr_msg}`)"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -386,8 +623,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--decoder", required=True)
     parser.add_argument("--media-tool", default="")
     parser.add_argument("--revision", default="")
+    parser.add_argument("--revision-url", default="")
     parser.add_argument("--run-url", default="")
     parser.add_argument("--mp4-encoder", default="")
+    parser.add_argument("--public-fixture-result", type=Path, default=None)
     args = parser.parse_args(argv)
     verify_mod = _load_sibling("demo_verify", "verify.py")
     sha = args.revision or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -399,6 +638,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sha,
         run_url=args.run_url,
         mp4_encoder=args.mp4_encoder,
+        revision_url=args.revision_url,
+        public_fixture_result=args.public_fixture_result,
     )
     return 0
 

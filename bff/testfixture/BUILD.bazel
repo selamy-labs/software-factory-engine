@@ -1,12 +1,15 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("//tools/proto:defs.bzl", "asset_directory")
 
 go_library(
     name = "testfixture_lib",
     testonly = True,
     srcs = [
+        "assets.go",
         "main.go",
         "scenes.go",
     ],
+    embedsrcs = [":static"],
     importpath = "github.com/selamy-labs/software-factory-engine/bff/testfixture",
     deps = [
         "//bff",
@@ -18,6 +21,7 @@ go_library(
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/timestamppb",
     ],
@@ -27,7 +31,12 @@ go_binary(
     name = "testfixture",
     testonly = True,
     embed = [":testfixture_lib"],
-    visibility = ["//web/e2e:__pkg__"],
+    visibility = ["//visibility:public"],
+)
+
+asset_directory(
+    name = "static",
+    src = "//web/app:dist",
 )
 
 go_test(
@@ -35,6 +44,9 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":testfixture_lib"],
     deps = [
+        "//bff",
+        "//core",
+        "//internal/store",
         "//proto/selamy/factory/v1:factory_go_proto",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//metadata",

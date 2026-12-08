@@ -1,15 +1,54 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_test")
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 exports_files([
     "README.md",
+    "bazel_unused_targets_allowlist.txt",
     "check.sh",
     "complexity_initial_baseline.txt",
+    "golangci_lint_ratchet.json",
     "package_coverage_floors.json",
+    "python_ruff_baseline.txt",
     "suppression_allowlist.txt",
+    "ts_eslint_ratchet.json",
     "workflow_policy_baseline.txt",
 ])
+
+_TS_ESLINT_DATA = [
+    "eslint.config.mjs",
+    "ts_eslint_ratchet.mjs",
+    "tsconfig.eslint.json",
+    "//:node_modules/@bufbuild/protobuf",
+    "//:node_modules/@connectrpc/connect",
+    "//:node_modules/@connectrpc/connect-web",
+    "//:node_modules/@types/node",
+    "//:node_modules/@types/react",
+    "//:node_modules/@types/react-dom",
+    "//:node_modules/@typescript-eslint/eslint-plugin",
+    "//:node_modules/@typescript-eslint/parser",
+    "//:node_modules/@vitest/eslint-plugin",
+    "//:node_modules/eslint",
+    "//:node_modules/react",
+    "//:node_modules/react-dom",
+    "//:node_modules/typescript",
+    "//:tsconfig",
+    "//proto/selamy/factory/v1:board_ts",
+]
+
+js_binary(
+    name = "ts_eslint_ratchet",
+    data = _TS_ESLINT_DATA,
+    entry_point = "ts_eslint_ratchet.mjs",
+)
+
+js_test(
+    name = "ts_eslint_ratchet_test",
+    size = "small",
+    data = _TS_ESLINT_DATA + ["ts_eslint_ratchet.test.mjs"],
+    entry_point = "ts_eslint_ratchet.test.mjs",
+)
 
 # Every credentialless gate, in one entry point. Tool binaries come from the
 # multitool hub pinned in //:multitool.lock.json, never from the host.
@@ -17,17 +56,32 @@ sh_binary(
     name = "check",
     srcs = ["check.sh"],
     data = [
+        "bazel_unused_targets_allowlist.txt",
+        "eslint.config.mjs",
+        "golangci_lint_ratchet.json",
+        "python_ruff_baseline.txt",
+        "ts_eslint_ratchet.json",
+        "tsconfig.eslint.json",
         "workflow_policy_baseline.txt",
+        ":ts_eslint_ratchet",
         "//:.gitleaks.toml",
+        "//:.golangci.yml",
         "//:_typos.toml",
         "//:api-linter.yaml",
+        "//:ruff.toml",
         "//tools/quality/complexity",
         "//tools/quality/coverage_check",
+        "//tools/quality/golangci_ratchet",
         "//tools/quality/workflow_policy",
         "@com_github_googleapis_api_linter_v2//cmd/api-linter",
+        "@go_sdk//:bin/go",
         "@go_sdk//:bin/gofmt",
+        "@go_sdk//:files",
+        "@io_bazel_rules_go//go/tools/gopackagesdriver",
         "@multitool//tools/actionlint",
         "@multitool//tools/gitleaks",
+        "@multitool//tools/golangci-lint",
+        "@multitool//tools/ruff",
         "@multitool//tools/shellcheck",
         "@multitool//tools/shfmt",
         "@multitool//tools/typos",
@@ -40,9 +94,15 @@ sh_binary(
         "BUF": "$(rootpath @rules_buf_toolchains//:buf)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
         "GITLEAKS": "$(rootpath @multitool//tools/gitleaks)",
+        "GO_BIN": "$(rootpath @go_sdk//:bin/go)",
         "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
+        "GOLANGCI_LINT": "$(rootpath @multitool//tools/golangci-lint)",
+        "GOLANGCI_RATCHET": "$(rootpath //tools/quality/golangci_ratchet)",
+        "GOPACKAGESDRIVER_RAW": "$(rootpath @io_bazel_rules_go//go/tools/gopackagesdriver)",
+        "RUFF": "$(rootpath @multitool//tools/ruff)",
         "SHELLCHECK": "$(rootpath @multitool//tools/shellcheck)",
         "SHFMT": "$(rootpath @multitool//tools/shfmt)",
+        "TS_ESLINT_RATCHET": "$(rootpath :ts_eslint_ratchet)",
         "TYPOS": "$(rootpath @multitool//tools/typos)",
         "WORKFLOW_POLICY": "$(rootpath //tools/quality/workflow_policy)",
         "ZIZMOR": "$(rootpath @multitool//tools/zizmor)",
@@ -98,6 +158,55 @@ sh_test(
     env = {
         "CHECK": "$(rootpath check.sh)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
+    },
+)
+
+# Planted-violation and ratchet regression for check.sh's python-ruff gate.
+sh_test(
+    name = "python_ruff_gate_test",
+    size = "small",
+    srcs = ["python_ruff_gate_test.sh"],
+    data = [
+        "check.sh",
+        "//:ruff.toml",
+        "@multitool//tools/ruff",
+    ],
+    env = {
+        "CHECK": "$(rootpath check.sh)",
+        "RUFF": "$(rootpath @multitool//tools/ruff)",
+        "RUFF_CONFIG": "$(rootpath //:ruff.toml)",
+    },
+)
+
+# Planted-violation and allowlist-ratchet regression for check.sh's
+# bazel-unused-targets gate.
+sh_test(
+    name = "bazel_unused_targets_gate_test",
+    size = "small",
+    srcs = ["bazel_unused_targets_gate_test.sh"],
+    data = ["check.sh"],
+    env = {"CHECK": "$(rootpath check.sh)"},
+)
+
+# End-to-end planted-violation proof for the pinned golangci-lint ratchet gate.
+sh_test(
+    name = "golangci_lint_gate_test",
+    size = "small",
+    srcs = ["golangci_lint_gate_test.sh"],
+    data = [
+        "check.sh",
+        "//:.golangci.yml",
+        "//tools/quality/golangci_ratchet",
+        "@go_sdk//:bin/go",
+        "@go_sdk//:files",
+        "@multitool//tools/golangci-lint",
+    ],
+    env = {
+        "CHECK": "$(rootpath check.sh)",
+        "GO_BIN": "$(rootpath @go_sdk//:bin/go)",
+        "GOLANGCI_CONFIG": "$(rootpath //:.golangci.yml)",
+        "GOLANGCI_LINT": "$(rootpath @multitool//tools/golangci-lint)",
+        "GOLANGCI_RATCHET": "$(rootpath //tools/quality/golangci_ratchet)",
     },
 )
 

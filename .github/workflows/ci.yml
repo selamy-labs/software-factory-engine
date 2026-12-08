@@ -79,6 +79,16 @@ jobs:
             bazelisk run //:check
           fi
 
+      - name: Python ruff ratchet
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bazelisk run //:check -- --base-sha "$BASE" --gate python-ruff
+          else
+            bazelisk run //:check -- --gate python-ruff
+          fi
+
       - name: Dependency drift
         run: |
           bazelisk run @io_bazel_rules_go//go -- mod tidy -e -diff
@@ -90,6 +100,16 @@ jobs:
         run: |
           paths="$(bazelisk query 'allpaths(//... except attr(tags, "[\\[ ]manual[,\\]]", //...), @worker//... + @debian_bookworm_slim_linux_amd64//:all + @distroless_static_nonroot_linux_amd64//:all)')"
           test -z "$paths" || { echo "$paths"; exit 1; }
+
+      - name: Bazel unused-target reachability
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bazelisk run //:check -- --base-sha "$BASE" --gate bazel-unused-targets
+          else
+            bazelisk run //:check -- --gate bazel-unused-targets
+          fi
 
       - name: Build and test
         # image_test is `manual`, so `//...` stays inside a worker's egress. It
@@ -113,30 +133,36 @@ jobs:
         env:
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
           CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CI_REVISION_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
         run: |
           mkdir "$DEMO_OUTPUT"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:board_e2e_test
           archive="$(bazelisk info bazel-testlogs)/web/e2e/board_e2e_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/export_board.py "$archive" "$DEMO_OUTPUT"
-          bazelisk build //cmd/factoryctl //core/e2etestdaemon //cmd/launcher //tools/web/browser:browser //tools/demo-recording/media
+          bazelisk build //bff/testfixture //cmd/factoryboard //cmd/factoryctl //core/e2etestdaemon //cmd/launcher //tools/web/browser:browser //tools/demo-recording/media
           bin="$(bazelisk info bazel-bin)"
           export FACTORYCTL="$bin/cmd/factoryctl/factoryctl_/factoryctl"
           export FACTORY_CORE_DAEMON="$bin/core/e2etestdaemon/e2etestdaemon_/e2etestdaemon"
           export FACTORY_LAUNCHER="$bin/cmd/launcher/launcher_/launcher"
+          testfixture_bin="$bin/bff/testfixture/testfixture_/testfixture"
+          factoryboard_bin="$bin/cmd/factoryboard/factoryboard_/factoryboard"
           ffmpeg="$bin/tools/web/browser/browser/ffmpeg-1013/ffmpeg-linux"
           media="$bin/tools/demo-recording/media/media_/media"
           python3 tools/demo-recording/cli.py "$DEMO_OUTPUT"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:film_scenes_test
           film_archive="$(bazelisk info bazel-testlogs)/web/e2e/film_scenes_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/export_board.py --film-scenes "$film_archive" "$DEMO_OUTPUT/film-scenes"
-          python3 tools/demo-recording/verify.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" \
+          python3 tools/demo-recording/verify.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" \
             "$DEMO_OUTPUT/film-scenes" film-signin.webm film-populated-paused.webm film-released-readonly.webm film-tablet-grid.webm board-walkthrough-desktop.webm board-walkthrough-phone.webm
-          python3 tools/demo-recording/editorial.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT"
+          python3 tools/demo-recording/editorial.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" "$DEMO_OUTPUT"
           python3 tools/demo-recording/export_board.py --gap-scenes "$film_archive" "$DEMO_OUTPUT/gap-shots"
           python3 tools/demo-recording/gaps.py --decoder "$ffmpeg" --media-tool "$media" --mp4-encoder "" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT/gap-shots"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:hosted_story_test
           hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
-          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL"
+          python3 tools/demo-recording/public_fixture.py --fixture-bin "$testfixture_bin" --factoryboard-bin "$factoryboard_bin" \
+            --out "$DEMO_OUTPUT/hosted/public-fixture-result.json" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL"
+          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" \
+            --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" --public-fixture-result "$DEMO_OUTPUT/hosted/public-fixture-result.json"
 
       - name: Package verified story media for the Factory publisher
         if: github.event_name == 'pull_request'
@@ -206,15 +232,24 @@ jobs:
             ${{ runner.temp }}/synthetic-demo/hosted/*.receipt.json
             ${{ runner.temp }}/synthetic-demo/hosted/hosted-manifest.json
             ${{ runner.temp }}/synthetic-demo/hosted/hosted-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/hosted/public-fixture-result.json
           if-no-files-found: error
           retention-days: 14
       - name: Link recordings in the run summary
         env:
           RECORDINGS: ${{ steps.demonstrations.outputs.artifact-url }}
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
+          CI_REVISION_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           {
-            echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS})"
+            if [ -n "${PR_HEAD_SHA:-}" ] && [ "${PR_HEAD_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS}) · [Tested merge commit](${CI_REVISION_URL})"
+              echo ""
+              echo "Triggering PR head (tested via merge commit \`${GITHUB_SHA}\`, not standalone): [\`${PR_HEAD_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${PR_HEAD_SHA})"
+            else
+              echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS}) · [Tested revision](${CI_REVISION_URL})"
+            fi
             echo ""
             cat "$DEMO_OUTPUT/demo-evidence-comment.md"
             echo ""
@@ -244,9 +279,48 @@ jobs:
           test -z "${GITHUB_TOKEN:-}${GH_TOKEN:-}"
           ! git config --get-regexp '^http\..*\.extraheader$' >/dev/null
 
+  prek:
+    name: Fast prek gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Bazel
+        uses: bazel-contrib/setup-bazel@104e3eea9447cdaa4b00d0fb46191a3985d26ab3 # 0.19.1
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+          cache-save: false
+          bazelrc: build --experimental_disk_cache_gc_max_size=3G
+
+      - name: Install prek v0.6.0
+        env:
+          PREK_VERSION: "0.6.0"
+          PREK_SHA256: "a36fc9f902deb1498a72075e37e074ee27139a9a40fc57dc4b308546fb5267e8"
+        run: |
+          test "$(cat .prek-version)" = "$PREK_VERSION"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-x86_64-unknown-linux-musl.tar.gz" -o "$tmpdir/prek.tar.gz"
+          echo "${PREK_SHA256}  $tmpdir/prek.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/prek.tar.gz" -C "$tmpdir"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$tmpdir/prek-x86_64-unknown-linux-musl/prek" "$HOME/.local/bin/prek"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/prek" --version
+
+      - name: Run prek hooks
+        run: prek run --all-files
+
   ci:
     name: ci
-    needs: [gates]
+    needs: [gates, prek]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -254,4 +328,5 @@ jobs:
       - name: Aggregate
         env:
           GATES: ${{ needs.gates.result }}
-        run: test "$GATES" = success
+          PREK: ${{ needs.prek.result }}
+        run: test "$GATES" = success && test "$PREK" = success

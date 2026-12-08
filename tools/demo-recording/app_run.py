@@ -237,6 +237,7 @@ def _native_binding(
         or run["head_sha"] != head
     ):
         raise ValueError("run is not the current attempt of the authorized PR workflow")
+    base = _sha((pr.get("base") or {}).get("sha"))
     links = [
         p
         for p in run["pull_requests"]
@@ -247,6 +248,7 @@ def _native_binding(
         or links[0]["head"]["repo"]["id"] != head_id
         or links[0]["head"]["sha"] != head
         or links[0]["base"]["repo"]["id"] != repo_id
+        or _sha(links[0]["base"]["sha"]) != base
     ):
         raise ValueError("run is not associated with the native PR/head/base")
     if checkout_mode not in ("head", "merge"):
@@ -478,6 +480,61 @@ def _unpack(stream, prefix, stage):
     return evidence_schema.load(stage / "evidence.json", stage)
 
 
+def _validate_selectors(repo, selectors, required_workflow_ids):
+    if not REPO.fullmatch(repo) or any(
+        type(i) is not int or i <= 0 for i in selectors
+    ):
+        raise ValueError("invalid selectors")
+    if (
+        not isinstance(required_workflow_ids, (list, tuple))
+        or any(type(w) is not int or w <= 0 for w in required_workflow_ids)
+        or len(set(required_workflow_ids)) != len(required_workflow_ids)
+    ):
+        raise ValueError("invalid required workflow IDs")
+
+
+def verify_current(api, *, repo, pr_number, run_id, **opts):
+    """Verify native PR, test merge, producer attempt, and gates are current."""
+    attempt = opts.pop("attempt")
+    workflow_id = opts.pop("workflow_id")
+    checkout_mode = opts.pop("checkout_mode", "head")
+    workflow_blob_sha = opts.pop("workflow_blob_sha", None)
+    required_workflow_ids = opts.pop("required_workflow_ids", ())
+    expected_head = opts.pop("expected_head", None)
+    expected_tested = opts.pop("expected_tested", None)
+    expected_conclusion = opts.pop("expected_conclusion", None)
+    expected_gate_versions = opts.pop("expected_gate_versions", None)
+    if opts:
+        raise TypeError(f"unexpected options: {sorted(opts)}")
+    _validate_selectors(
+        repo, (pr_number, run_id, attempt, workflow_id), required_workflow_ids
+    )
+    root = "/repos/" + repo
+    run, head, tested = _native_binding(
+        api,
+        root,
+        repo,
+        pr_number,
+        run_id,
+        attempt,
+        workflow_id,
+        checkout_mode,
+        workflow_blob_sha,
+    )
+    conclusion, versions = _required_gates(
+        api, root, repo, pr_number, run, required_workflow_ids
+    )
+    if expected_head is not None and head != expected_head:
+        raise ValueError("PR head changed before publication")
+    if expected_tested is not None and tested != expected_tested:
+        raise ValueError("tested revision changed before publication")
+    if expected_conclusion is not None and conclusion != expected_conclusion:
+        raise ValueError("native workflow conclusion changed before publication")
+    if expected_gate_versions is not None and versions != expected_gate_versions:
+        raise ValueError("required workflow run or attempt changed before publication")
+    return run, head, tested, conclusion, versions
+
+
 def load_run(
     api,
     *,
@@ -505,33 +562,20 @@ def load_run(
     timestamp is creation of the run,
     which does not change when GitHub increments its attempt number.
     """
-    if not REPO.fullmatch(repo) or any(
-        type(i) is not int or i <= 0 for i in (pr_number, run_id, attempt, workflow_id)
-    ):
-        raise ValueError("invalid selectors")
-    if (
-        not isinstance(required_workflow_ids, (list, tuple))
-        or any(type(w) is not int or w <= 0 for w in required_workflow_ids)
-        or len(set(required_workflow_ids)) != len(required_workflow_ids)
-    ):
-        raise ValueError("invalid required workflow IDs")
     prefix = evidence_prefix.rstrip("/")
     if prefix and not re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*", prefix):
         raise ValueError("invalid artifact prefix")
     root = "/repos/" + repo
-    run, head, tested = _native_binding(
+    run, head, tested, conclusion, versions = verify_current(
         api,
-        root,
-        repo,
-        pr_number,
-        run_id,
-        attempt,
-        workflow_id,
-        checkout_mode,
-        workflow_blob_sha,
-    )
-    conclusion, versions = _required_gates(
-        api, root, repo, pr_number, run, required_workflow_ids
+        repo=repo,
+        pr_number=pr_number,
+        run_id=run_id,
+        attempt=attempt,
+        workflow_id=workflow_id,
+        checkout_mode=checkout_mode,
+        workflow_blob_sha=workflow_blob_sha,
+        required_workflow_ids=required_workflow_ids,
     )
     expected = dict(
         repo=repo,
