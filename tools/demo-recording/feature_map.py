@@ -259,19 +259,31 @@ def _chapter_location(entry: Mapping[str, Any], chapter_index: Mapping[str, Mapp
     return entry["walkthrough"]
 
 
+def _derive_revision_url(revision: str, run_url: str = "", explicit_url: str = "") -> str:
+    if explicit_url:
+        return explicit_url
+    if run_url and "/actions/runs/" in run_url and revision:
+        base = run_url.split("/actions/runs/", 1)[0].rstrip("/")
+        return f"{base}/commit/{revision}"
+    return ""
+
+
 def render_feature_scene_map(
     manifest: Mapping[str, Any],
     chapters: Sequence[Mapping[str, Any]] = (),
     run_url: str = "",
+    revision_url: str = "",
 ) -> str:
     """Build markdown mapping every product feature, story, and gap to scene timestamps & assertions."""
     sha = manifest["commit"]
+    commit_url = revision_url or manifest.get("commit_url") or _derive_revision_url(sha, run_url)
+    rev_text = f"[`{sha}`]({commit_url})" if commit_url else f"`{sha}`"
     run_text = f"[CI run]({run_url})" if run_url else "local"
     chapter_index = {c["id"]: c for c in chapters if c.get("id")}
     lines = [
         f"# Product Feature-to-Scene Map — Revision `{sha}`",
         "",
-        f"- **Tested revision**: `{sha}`",
+        f"- **Tested revision**: {rev_text}",
         f"- **Run**: {run_text}",
         "- **Walkthrough deliverables**: full editorial cut (`software-factory-walkthrough.webm` / `.gif`), board web walkthrough (`board-walkthrough.webm` / `.gif`), CLI walkthrough (`cli-walkthrough.webm` / `.gif` + `cli.cast`), individual chapter previews (`chapters/chapter-*.gif`).",
         "",

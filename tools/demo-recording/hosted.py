@@ -288,6 +288,8 @@ def verify_hosted_archive(
     revision: str,
     run_url: str = "",
     mp4_encoder: str = "",
+    revision_url: str = "",
+    public_fixture_result: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Export all hosted story scenarios, validate wire receipts, decode videos, and emit manifest + markdown."""
     verify_mod = _load_sibling("demo_verify", "verify.py")
@@ -329,7 +331,11 @@ def verify_hosted_archive(
         raise ValueError(f"Missing required hosted story scenario(s): {missing}")
 
     webm_files = [f"{item['id']}.webm" for item in HOSTED_SCENARIOS]
-    manifest = verify_mod.verify_directory(destination, decoder, media_tool, webm_files, revision, run_url=run_url)
+    manifest = verify_mod.verify_directory(
+        destination, decoder, media_tool, webm_files, revision, run_url=run_url, revision_url=revision_url,
+    )
+    if public_fixture_result is not None:
+        manifest["public_fixture"] = json.loads(Path(public_fixture_result).read_text(encoding="utf-8"))
     for rec, meta in zip(manifest["recordings"], HOSTED_SCENARIOS):
         sid = meta["id"]
         rec["checklist_row"] = meta["checklist_row"]
@@ -357,12 +363,16 @@ def render_hosted_comment(manifest: Mapping[str, Any]) -> str:
     """Render compact GitHub proof markdown mapping every #48/#50 hosted story to MP4/GIF/Bright Ratio/wire receipt."""
     sha = manifest["commit"]
     run_url = manifest.get("run_url", "")
+    commit_url = manifest.get("commit_url", "")
+    if not commit_url and run_url and "/actions/runs/" in run_url and sha:
+        commit_url = f"{run_url.split('/actions/runs/', 1)[0].rstrip('/')}/commit/{sha}"
+    rev_cell = f"[`{sha}`]({commit_url})" if commit_url else f"`{sha}`"
     run_cell = f"[CI run]({run_url})" if run_url else "local"
     lines = [
         "<!-- hosted-board-story-proof -->",
         f"### Hosted Operating Board Proof — Revision `{sha}`",
         "",
-        f"- **Tested checkout SHA**: `{sha}` ({run_cell})",
+        f"- **Tested checkout SHA**: {rev_cell} ({run_cell})",
         "- **Transport**: Real React/Connect `BoardService.InspectBoard` -> real Go `bff.ServeWithClient` -> real loopback gRPC owner",
         "",
         "| Checklist Row | Layout | Status | Acceptance spec | Bright Ratio | Media | Wire / Zero-Call Receipt |",
@@ -376,6 +386,28 @@ def render_hosted_comment(manifest: Mapping[str, Any]) -> str:
             f"| {rec['checklist_row']} | {rec['layout']} | `{rec['status']}` | {rec['acceptance_spec']} | "
             f"`{ratio}` ({frames}f) | `{video}`, `{rec['gif_file']}` | {rec['wire_receipt_summary']} |"
         )
+    pub = manifest.get("public_fixture")
+    if isinstance(pub, Mapping):
+        default_run = pub.get("default_run", {})
+        owner_run = pub.get("instrumented_owner_run", {})
+        receipt = owner_run.get("wire_receipt", {})
+        missing_cfg = pub.get("missing_config_check")
+        lines.extend([
+            "",
+            "#### Clean-Checkout Public Fixture Result (Zero Optional Flags, No Org Secrets)",
+            "",
+            f"- **Zero-flag default launch (`//bff/testfixture`)**: `GET /` -> HTTP `{default_run.get('index_status')}`, "
+            f"unauthenticated `InspectBoard` -> HTTP `{default_run.get('unauth_status')}`, "
+            f"authenticated `InspectBoard` -> HTTP `{default_run.get('auth_status')}` (`mode={default_run.get('mode')}`, "
+            f"columns={default_run.get('columns')})",
+            f"- **Instrumented fake gRPC owner receipt**: `seq={receipt.get('seq')}`, `request_id={receipt.get('request_id')}`, "
+            f"`outcome={receipt.get('outcome')}`, `grpc_code={receipt.get('grpc_code')}`",
+        ])
+        if isinstance(missing_cfg, Mapping):
+            lines.append(
+                f"- **Missing private config (`//cmd/factoryboard`)**: exited `{missing_cfg.get('exit_code')}` with actionable guidance "
+                f"(`{missing_cfg.get('stderr', '').strip()}`)"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -386,8 +418,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--decoder", required=True)
     parser.add_argument("--media-tool", default="")
     parser.add_argument("--revision", default="")
+    parser.add_argument("--revision-url", default="")
     parser.add_argument("--run-url", default="")
     parser.add_argument("--mp4-encoder", default="")
+    parser.add_argument("--public-fixture-result", type=Path, default=None)
     args = parser.parse_args(argv)
     verify_mod = _load_sibling("demo_verify", "verify.py")
     sha = args.revision or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -399,6 +433,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sha,
         run_url=args.run_url,
         mp4_encoder=args.mp4_encoder,
+        revision_url=args.revision_url,
+        public_fixture_result=args.public_fixture_result,
     )
     return 0
 

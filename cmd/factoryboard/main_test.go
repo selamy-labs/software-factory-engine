@@ -293,6 +293,20 @@ func TestCommandFlagsAndBootstrapFailures(t *testing.T) {
 	if realMain(context.Background(), []string{"--config", "/missing/board.json"}, io.Discard) != 1 {
 		t.Fatal("missing configuration accepted")
 	}
+	var stderr bytes.Buffer
+	if realMain(context.Background(), nil, &stderr) != 1 {
+		t.Fatal("empty configuration accepted")
+	}
+	msg := stderr.String()
+	want := "--config is required; pass --config <path> to a board configuration file (see README.md for local startup)"
+	if !strings.Contains(msg, want) {
+		t.Fatalf("missing expected guidance in stderr: %q", msg)
+	}
+	for _, banned := range []string{"testfixture", "e2e_test", "hosted_story_test", "token"} {
+		if strings.Contains(msg, banned) {
+			t.Fatalf("unexpected banned term %q in stderr: %q", banned, msg)
+		}
+	}
 }
 
 func TestAdapterRejectsFailedInvalidAndMutationResponses(t *testing.T) {

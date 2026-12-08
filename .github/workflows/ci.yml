@@ -113,30 +113,36 @@ jobs:
         env:
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
           CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CI_REVISION_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
         run: |
           mkdir "$DEMO_OUTPUT"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:board_e2e_test
           archive="$(bazelisk info bazel-testlogs)/web/e2e/board_e2e_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/export_board.py "$archive" "$DEMO_OUTPUT"
-          bazelisk build //cmd/factoryctl //core/e2etestdaemon //cmd/launcher //tools/web/browser:browser //tools/demo-recording/media
+          bazelisk build //bff/testfixture //cmd/factoryboard //cmd/factoryctl //core/e2etestdaemon //cmd/launcher //tools/web/browser:browser //tools/demo-recording/media
           bin="$(bazelisk info bazel-bin)"
           export FACTORYCTL="$bin/cmd/factoryctl/factoryctl_/factoryctl"
           export FACTORY_CORE_DAEMON="$bin/core/e2etestdaemon/e2etestdaemon_/e2etestdaemon"
           export FACTORY_LAUNCHER="$bin/cmd/launcher/launcher_/launcher"
+          testfixture_bin="$bin/bff/testfixture/testfixture_/testfixture"
+          factoryboard_bin="$bin/cmd/factoryboard/factoryboard_/factoryboard"
           ffmpeg="$bin/tools/web/browser/browser/ffmpeg-1013/ffmpeg-linux"
           media="$bin/tools/demo-recording/media/media_/media"
           python3 tools/demo-recording/cli.py "$DEMO_OUTPUT"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:film_scenes_test
           film_archive="$(bazelisk info bazel-testlogs)/web/e2e/film_scenes_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/export_board.py --film-scenes "$film_archive" "$DEMO_OUTPUT/film-scenes"
-          python3 tools/demo-recording/verify.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" \
+          python3 tools/demo-recording/verify.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" \
             "$DEMO_OUTPUT/film-scenes" film-signin.webm film-populated-paused.webm film-released-readonly.webm film-tablet-grid.webm board-walkthrough-desktop.webm board-walkthrough-phone.webm
-          python3 tools/demo-recording/editorial.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT"
+          python3 tools/demo-recording/editorial.py --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" "$DEMO_OUTPUT"
           python3 tools/demo-recording/export_board.py --gap-scenes "$film_archive" "$DEMO_OUTPUT/gap-shots"
           python3 tools/demo-recording/gaps.py --decoder "$ffmpeg" --media-tool "$media" --mp4-encoder "" --run-url "$CI_RUN_URL" "$DEMO_OUTPUT/gap-shots"
           bazelisk test --nocache_test_results --test_env=FACTORY_DEMO_RECORDING=1 --zip_undeclared_test_outputs //web/e2e:hosted_story_test
           hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
-          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" --run-url "$CI_RUN_URL"
+          python3 tools/demo-recording/public_fixture.py --fixture-bin "$testfixture_bin" --factoryboard-bin "$factoryboard_bin" \
+            --out "$DEMO_OUTPUT/hosted/public-fixture-result.json" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL"
+          python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" \
+            --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" --public-fixture-result "$DEMO_OUTPUT/hosted/public-fixture-result.json"
 
       - name: Package verified story media for the Factory publisher
         if: github.event_name == 'pull_request'
@@ -206,15 +212,24 @@ jobs:
             ${{ runner.temp }}/synthetic-demo/hosted/*.receipt.json
             ${{ runner.temp }}/synthetic-demo/hosted/hosted-manifest.json
             ${{ runner.temp }}/synthetic-demo/hosted/hosted-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/hosted/public-fixture-result.json
           if-no-files-found: error
           retention-days: 14
       - name: Link recordings in the run summary
         env:
           RECORDINGS: ${{ steps.demonstrations.outputs.artifact-url }}
           DEMO_OUTPUT: ${{ runner.temp }}/synthetic-demo
+          CI_REVISION_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           {
-            echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS})"
+            if [ -n "${PR_HEAD_SHA:-}" ] && [ "${PR_HEAD_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS}) · [Tested merge commit](${CI_REVISION_URL})"
+              echo ""
+              echo "Triggering PR head (tested via merge commit \`${GITHUB_SHA}\`, not standalone): [\`${PR_HEAD_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${PR_HEAD_SHA})"
+            else
+              echo "[Play the synthetic demos for \`${GITHUB_SHA}\`](${RECORDINGS}) · [Tested revision](${CI_REVISION_URL})"
+            fi
             echo ""
             cat "$DEMO_OUTPUT/demo-evidence-comment.md"
             echo ""
