@@ -1,0 +1,28 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - exhaustive
+    - gocognit
+    - gocyclo
+    - gosec
+    - nestif
+    - revive
+    - unused
+  settings:
+    gocyclo:
+      min-complexity: 10
+    gocognit:
+      min-complexity: 10
+    nestif:
+      min-complexity: 4
+    revive:
+      rules:
+        - name: early-return
+        - name: indent-error-flow
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
