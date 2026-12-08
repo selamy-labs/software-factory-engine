@@ -91,6 +91,16 @@ jobs:
           paths="$(bazelisk query 'allpaths(//... except attr(tags, "[\\[ ]manual[,\\]]", //...), @worker//... + @debian_bookworm_slim_linux_amd64//:all + @distroless_static_nonroot_linux_amd64//:all)')"
           test -z "$paths" || { echo "$paths"; exit 1; }
 
+      - name: Bazel unused-target reachability
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bazelisk run //:check -- --base-sha "$BASE" --gate bazel-unused-targets
+          else
+            bazelisk run //:check -- --gate bazel-unused-targets
+          fi
+
       - name: Build and test
         # image_test is `manual`, so `//...` stays inside a worker's egress. It
         # builds the three images factory-build pushes, by the same targets, and
