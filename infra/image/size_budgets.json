@@ -1,0 +1,27 @@
+{
+  "controller_image": {
+    "max_compressed_bytes": 14680064,
+    "max_uncompressed_bytes": 46137344,
+    "max_layers": 16
+  },
+  "publisher_image": {
+    "max_compressed_bytes": 14155776,
+    "max_uncompressed_bytes": 45088768,
+    "max_layers": 15
+  },
+  "recording_poller_image": {
+    "max_compressed_bytes": 12058624,
+    "max_uncompressed_bytes": 38797312,
+    "max_layers": 13
+  },
+  "recording_publisher_image": {
+    "max_compressed_bytes": 51380224,
+    "max_uncompressed_bytes": 146800640,
+    "max_layers": 4
+  },
+  "worker_image": {
+    "max_compressed_bytes": 282066944,
+    "max_uncompressed_bytes": 803209216,
+    "max_layers": 5
+  }
+}

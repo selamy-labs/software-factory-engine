@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/json"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,6 +21,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/selamy-labs/software-factory-engine/tools/deploy/ociimage"
 )
 
@@ -609,5 +613,114 @@ func TestWorkerToolVersionsAreThePinnedOnes(t *testing.T) {
 		if got[name] != version {
 			t.Errorf("%s: %q, want %q", name, got[name], version)
 		}
+	}
+}
+
+func declaredOCIImages(t *testing.T) []string {
+	t.Helper()
+	build := string(bytesOf(t, workspace+"infra/image/BUILD.bazel"))
+	re := regexp.MustCompile(`(?ms)\boci_image\(\s*name\s*=\s*"([^"]+)"`)
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(build, -1) {
+		out = append(out, m[1])
+	}
+	slices.Sort(out)
+	if len(out) == 0 {
+		t.Fatal("infra/image/BUILD.bazel declared no oci_image targets")
+	}
+	return out
+}
+
+func loadSizeBudgets(t *testing.T) map[string]ociimage.SizeBudget {
+	t.Helper()
+	budgets, err := ociimage.ParseSizeBudgets(bytes.NewReader(bytesOf(t, workspace+"infra/image/size_budgets.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return budgets
+}
+
+// TestImageSizeBudgets enforces the declarative per-image size and layer caps
+// in infra/image/size_budgets.json on every oci_image built by //infra/image.
+func TestImageSizeBudgets(t *testing.T) {
+	declared := declaredOCIImages(t)
+	budgets := loadSizeBudgets(t)
+	if probs := ociimage.InventoryProblems(declared, budgets); len(probs) != 0 {
+		t.Fatalf("size budget inventory mismatch: %q", probs)
+	}
+	for _, name := range declared {
+		t.Run(name, func(t *testing.T) {
+			image := loadImage(t, workspace+"infra/image/"+name, func(string) bool { return false })
+			got, err := ociimage.MeasureSize(image.Image)
+			if err != nil {
+				t.Fatalf("measure %s: %v", name, err)
+			}
+			budget := budgets[name]
+			t.Logf("%s: compressed=%d B (budget %d B), uncompressed=%d B (budget %d B), layers=%d (budget %d)",
+				name, got.CompressedBytes, budget.MaxCompressedBytes,
+				got.UncompressedBytes, budget.MaxUncompressedBytes,
+				got.Layers, budget.MaxLayers)
+			if probs := ociimage.SizeBudgetProblems(name, got, budget); len(probs) != 0 {
+				t.Fatalf("size budget exceeded:\n%s", strings.Join(probs, "\n"))
+			}
+		})
+	}
+}
+
+// TestImageSizeBudgetsRejectPlantedViolation proves the budget gate fails on a
+// real built image when a bloat layer or unbudgeted image target is planted.
+func TestImageSizeBudgetsRejectPlantedViolation(t *testing.T) {
+	budgets := loadSizeBudgets(t)
+	budget := budgets["controller_image"]
+	image := loadImage(t, workspace+"infra/image/controller_image", func(string) bool { return false })
+	baseline, err := ociimage.MeasureSize(image.Image)
+	if err != nil {
+		t.Fatalf("measure baseline controller_image: %v", err)
+	}
+	if probs := ociimage.SizeBudgetProblems("controller_image", baseline, budget); len(probs) != 0 {
+		t.Fatalf("baseline controller_image failed budget: %q", probs)
+	}
+
+	// Plant a 4 MiB incompressible layer on top of the real controller_image.
+	payload := make([]byte, 4*1024*1024)
+	var state uint32 = 0x5eed110
+	for i := range payload {
+		state = state*1664525 + 1013904223
+		payload[i] = byte(state >> 24)
+	}
+	var rawTar bytes.Buffer
+	tw := tar.NewWriter(&rawTar)
+	if err := tw.WriteHeader(&tar.Header{Name: "planted-bloat.bin", Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bloatLayer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(rawTar.Bytes())), nil
+	}, tarball.WithMediaType(types.OCILayer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bloated, err := mutate.AppendLayers(image.Image, bloatLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ociimage.MeasureSize(bloated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probs := ociimage.SizeBudgetProblems("controller_image", got, budget)
+	t.Logf("planted violation diagnostics:\n%s", strings.Join(probs, "\n"))
+	for _, want := range []string{"compressed size", "uncompressed size", "layer count"} {
+		if !slices.ContainsFunc(probs, func(p string) bool { return strings.Contains(p, want) }) {
+			t.Fatalf("planted violation missing %q diagnostic; got %q", want, probs)
+		}
+	}
+	if inv := ociimage.InventoryProblems(append(declaredOCIImages(t), "unbudgeted_image"), budgets); len(inv) == 0 {
+		t.Fatal("planted unbudgeted_image was not rejected")
 	}
 }
