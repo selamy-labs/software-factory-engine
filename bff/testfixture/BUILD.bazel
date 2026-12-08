@@ -1,12 +1,15 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("//tools/proto:defs.bzl", "asset_directory")
 
 go_library(
     name = "testfixture_lib",
     testonly = True,
     srcs = [
+        "assets.go",
         "main.go",
         "scenes.go",
     ],
+    embedsrcs = [":static"],
     importpath = "github.com/selamy-labs/software-factory-engine/bff/testfixture",
     deps = [
         "//bff",
@@ -27,7 +30,12 @@ go_binary(
     name = "testfixture",
     testonly = True,
     embed = [":testfixture_lib"],
-    visibility = ["//web/e2e:__pkg__"],
+    visibility = ["//visibility:public"],
+)
+
+asset_directory(
+    name = "static",
+    src = "//web/app:dist",
 )
 
 go_test(
