@@ -51,6 +51,7 @@ shell-lint          pre-commit  shellcheck -S warning on shell files
 proto-format        pre-commit  buf format
 go-format           pre-commit  gofmt -l through the Bazel Go SDK
 complexity          pre-commit  cognitive complexity ceiling <= 10 (gocognit)
+ts-eslint           pre-commit  ESLint + @typescript-eslint + @vitest/eslint-plugin ratchet (web/app, web/client)
 merge-markers       pre-commit  no conflict markers in staged files
 secrets             pre-commit  gitleaks on the staged diff / git history
 spelling            pre-commit  typos
@@ -261,6 +262,44 @@ check_initial_complexity() {
       exit failed
     }
   ' tools/quality/complexity_initial_baseline.txt - <<<"$measurements"
+}
+
+gate_ts-eslint() {
+  local whole_tree=1 target_files=()
+  if [ ${#files[@]} -gt 0 ]; then
+    whole_tree=0
+    local x
+    for x in "${files[@]}"; do
+      case "$x" in
+        tsconfig.json | tools/quality/eslint.config.mjs | tools/quality/tsconfig.eslint.json | tools/quality/ts_eslint_ratchet.json)
+          whole_tree=1
+          ;;
+        *.d.ts) ;;
+        web/app/*.ts | web/app/*.tsx | web/client/*.ts | web/client/*.tsx)
+          [ -f "$x" ] && target_files+=("$x")
+          ;;
+      esac
+    done
+  fi
+  if [ "$whole_tree" -eq 1 ]; then
+    mapfile -t target_files < <(git ls-files web/app web/client | grep -E '\.tsx?$' | grep -vE '\.d\.ts$' || true)
+  fi
+  [ ${#target_files[@]} -eq 0 ] && return 0
+
+  local args=(check --workspace "$PWD" --ratchet "$PWD/tools/quality/ts_eslint_ratchet.json" --config "$PWD/tools/quality/eslint.config.mjs")
+  [ "$whole_tree" -eq 0 ] && args+=(--subset)
+
+  local base_tmp="" rc=0
+  if [ -n "$base_sha" ] && git cat-file -e "$base_sha:tools/quality/ts_eslint_ratchet.json" 2>/dev/null; then
+    base_tmp=$(mktemp "${TMPDIR:-/tmp}/ts-eslint-base.XXXXXX.json") || return 1
+    git show "$base_sha:tools/quality/ts_eslint_ratchet.json" >"$base_tmp" || rc=$?
+    args+=(--base-ratchet "$base_tmp")
+  fi
+  if [ "$rc" -eq 0 ]; then
+    BAZEL_BINDIR=. "$(tool TS_ESLINT_RATCHET)" "${args[@]}" -- "${target_files[@]}" || rc=$?
+  fi
+  [ -n "$base_tmp" ] && rm -f "$base_tmp"
+  return "$rc"
 }
 
 gate_actionlint() { "$(tool ACTIONLINT)" -config-file .github/actionlint.yaml; }

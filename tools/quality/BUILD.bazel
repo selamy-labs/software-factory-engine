@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_test")
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -8,8 +9,43 @@ exports_files([
     "complexity_initial_baseline.txt",
     "package_coverage_floors.json",
     "suppression_allowlist.txt",
+    "ts_eslint_ratchet.json",
     "workflow_policy_baseline.txt",
 ])
+
+_TS_ESLINT_DATA = [
+    "eslint.config.mjs",
+    "ts_eslint_ratchet.mjs",
+    "tsconfig.eslint.json",
+    "//:node_modules/@bufbuild/protobuf",
+    "//:node_modules/@connectrpc/connect",
+    "//:node_modules/@connectrpc/connect-web",
+    "//:node_modules/@types/node",
+    "//:node_modules/@types/react",
+    "//:node_modules/@types/react-dom",
+    "//:node_modules/@typescript-eslint/eslint-plugin",
+    "//:node_modules/@typescript-eslint/parser",
+    "//:node_modules/@vitest/eslint-plugin",
+    "//:node_modules/eslint",
+    "//:node_modules/react",
+    "//:node_modules/react-dom",
+    "//:node_modules/typescript",
+    "//:tsconfig",
+    "//proto/selamy/factory/v1:board_ts",
+]
+
+js_binary(
+    name = "ts_eslint_ratchet",
+    data = _TS_ESLINT_DATA,
+    entry_point = "ts_eslint_ratchet.mjs",
+)
+
+js_test(
+    name = "ts_eslint_ratchet_test",
+    size = "small",
+    data = _TS_ESLINT_DATA + ["ts_eslint_ratchet.test.mjs"],
+    entry_point = "ts_eslint_ratchet.test.mjs",
+)
 
 # Every credentialless gate, in one entry point. Tool binaries come from the
 # multitool hub pinned in //:multitool.lock.json, never from the host.
@@ -17,7 +53,11 @@ sh_binary(
     name = "check",
     srcs = ["check.sh"],
     data = [
+        "eslint.config.mjs",
+        "ts_eslint_ratchet.json",
+        "tsconfig.eslint.json",
         "workflow_policy_baseline.txt",
+        ":ts_eslint_ratchet",
         "//:.gitleaks.toml",
         "//:_typos.toml",
         "//:api-linter.yaml",
@@ -43,6 +83,7 @@ sh_binary(
         "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
         "SHELLCHECK": "$(rootpath @multitool//tools/shellcheck)",
         "SHFMT": "$(rootpath @multitool//tools/shfmt)",
+        "TS_ESLINT_RATCHET": "$(rootpath :ts_eslint_ratchet)",
         "TYPOS": "$(rootpath @multitool//tools/typos)",
         "WORKFLOW_POLICY": "$(rootpath //tools/quality/workflow_policy)",
         "ZIZMOR": "$(rootpath @multitool//tools/zizmor)",
