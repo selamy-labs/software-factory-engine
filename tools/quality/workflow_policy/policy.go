@@ -329,18 +329,30 @@ func validTimeout(v *yaml.Node) bool {
 // normalised: a form is safe because it was reviewed, and anything else
 // needs a baseline entry with a reason.
 
-// groupForm is one reviewed concurrency group and the triggers it is safe for.
+// groupForm is one reviewed concurrency group, its paired cancel-in-progress
+// expression, and the triggers it is safe for.
 type groupForm struct {
-	text string
+	text   string
+	cancel string
 	// safeFor reports whether the form is safe for a workflow's sorted
 	// trigger names.
 	safeFor func(events []string) bool
 	why     string
 }
 
+const (
+	// prOnlyCancel is the reviewed cancel-in-progress form for
+	// pull_request-only workflows.
+	prOnlyCancel = "${{ github.event_name == 'pull_request' }}"
+	// prFirstCancel is the reviewed cancel-in-progress form for rerun-safe
+	// workflows: only pull_request first attempts cancel superseded runs.
+	prFirstCancel = "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+)
+
 var allowedGroups = []groupForm{
 	{
 		text:    "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+		cancel:  prOnlyCancel,
 		safeFor: func(e []string) bool { return len(e) == 1 && e[0] == "pull_request" },
 		// On push or merge_group the github.ref fallback would put every run
 		// of a branch in one group, where a newer pending run replaces an
@@ -349,27 +361,25 @@ var allowedGroups = []groupForm{
 		why: "pull_request-only workflows: one group per workflow and pull request",
 	},
 	{
-		// The repository's ci.yml form. A pull_request run's group is the
-		// workflow, the event name and the PR number, shared by the PR's
-		// superseded runs. push, merge_group, workflow_dispatch and schedule
-		// payloads have no PR number, so those runs fall back to sha, run_id
-		// and run_attempt: a group unique to the run, never cancelled or
+		// The repository's ci.yml form. A pull_request first attempt's group
+		// is the workflow, the event name and pr-first-<number>, shared by
+		// superseded first attempts for the PR while isolated from reruns of
+		// earlier commits. Reruns (run_attempt != '1') and push, merge_group,
+		// workflow_dispatch and schedule runs fall back to sha, run_id and
+		// run_attempt: a group unique to the attempt, never cancelled or
 		// replaced while pending. Only those events are reviewed. Others are
 		// not: pull_request_target and pull_request_review payloads carry a
 		// PR number (their runs would share a group per PR), and a
 		// workflow_call run sees its caller's github context, so its group
 		// would equal the caller's (a deadlock) or another call's.
-		text: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}",
+		text:   "${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1') && format('pr-first-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}",
+		cancel: prFirstCancel,
 		safeFor: func(e []string) bool {
 			return subset(e, "pull_request", "push", "merge_group", "workflow_dispatch", "schedule")
 		},
-		why: "pull_request plus protected events: PR-scoped for pull_request, run-unique for everything else",
+		why: "pull_request plus protected events: pr-first-<number> for pull_request attempt 1, attempt-unique for reruns and everything else",
 	},
 }
-
-// allowedCancel is the one reviewed cancel-in-progress form: it cancels only
-// pull_request runs.
-const allowedCancel = "${{ github.event_name == 'pull_request' }}"
 
 // prSafeReusable marks one reusable-workflow call as safe to cancel with a
 // superseded pull request run. It must be a YAML comment on (or above) the
@@ -396,9 +406,18 @@ func exact(n *yaml.Node, want string) bool {
 	return n != nil && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle|yaml.TaggedStyle) == 0 && n.Value == want
 }
 
-func groupAllowed(group *yaml.Node, events []string) bool {
+func matchGroup(group *yaml.Node, events []string) (groupForm, bool) {
 	for _, f := range allowedGroups {
 		if exact(group, f.text) && f.safeFor(events) {
+			return f, true
+		}
+	}
+	return groupForm{}, false
+}
+
+func cancelMatchesAny(cancel *yaml.Node) bool {
+	for _, f := range allowedGroups {
+		if exact(cancel, f.cancel) {
 			return true
 		}
 	}
@@ -408,7 +427,7 @@ func groupAllowed(group *yaml.Node, events []string) bool {
 func allowedForms() string {
 	var out []string
 	for _, f := range allowedGroups {
-		out = append(out, "'"+f.text+"' ("+f.why+")")
+		out = append(out, "'"+f.text+"' with cancel-in-progress: '"+f.cancel+"' ("+f.why+")")
 	}
 	return strings.Join(out, " or ")
 }
@@ -426,20 +445,36 @@ func checkWorkflowConcurrency(w workflow) []Violation {
 	if c == nil {
 		return []Violation{w.violation("*", RuleConcurrency,
 			"pull_request workflow has no concurrency group, so superseded PR runs keep running",
-			"use concurrency group "+allowedForms()+" with cancel-in-progress: "+allowedCancel)}
+			"use concurrency group "+allowedForms())}
 	}
 	var out []Violation
-	if !groupAllowed(groupOf(c), w.events) {
+	matched, ok := matchGroup(groupOf(c), w.events)
+	if !ok {
 		out = append(out, w.violation("*", RuleConcurrency,
 			"concurrency group "+strconv.Quote(scalar(groupOf(c)))+" is not a reviewed form for these triggers",
 			"use "+allowedForms()+", or baseline it with a reason"))
 	}
-	if cancel := lookup(c, "cancel-in-progress"); !exact(cancel, allowedCancel) {
-		out = append(out, w.violation("*", RuleConcurrency,
-			"cancel-in-progress "+strconv.Quote(scalar(cancel))+" is not the reviewed pull_request-only form",
-			"cancel-in-progress: "+allowedCancel))
+	if v := checkCancel(w, lookup(c, "cancel-in-progress"), matched, ok); v != nil {
+		out = append(out, *v)
 	}
 	return append(out, checkCancellableJobs(w)...)
+}
+
+func checkCancel(w workflow, cancel *yaml.Node, matched groupForm, groupOK bool) *Violation {
+	if groupOK && exact(cancel, matched.cancel) {
+		return nil
+	}
+	if !groupOK && cancelMatchesAny(cancel) {
+		return nil
+	}
+	want := prFirstCancel
+	if groupOK {
+		want = matched.cancel
+	}
+	v := w.violation("*", RuleConcurrency,
+		"cancel-in-progress "+strconv.Quote(scalar(cancel))+" is not the reviewed pull_request-only form",
+		"cancel-in-progress: "+want)
+	return &v
 }
 
 // checkProtectedConcurrency: a workflow with no disposable run never cancels,
@@ -455,7 +490,7 @@ func checkProtectedConcurrency(w workflow, c *yaml.Node) []Violation {
 			"cancel-in-progress "+strconv.Quote(v.Value)+" in a workflow without disposable pull_request runs cancels protected runs",
 			"remove cancel-in-progress"))
 	}
-	if !groupAllowed(groupOf(c), w.events) {
+	if _, ok := matchGroup(groupOf(c), w.events); !ok {
 		out = append(out, w.violation("*", RuleConcurrency,
 			"concurrency group "+strconv.Quote(scalar(groupOf(c)))+" can make a newer protected run replace a pending one",
 			"remove the concurrency block, use "+allowedForms()+", or baseline it with a reason"))
