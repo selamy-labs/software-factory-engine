@@ -18,7 +18,7 @@ The Row 112 empirical audit uncovered three structural flaws in the repository's
    - Add `@co_honnef_go_tools//unused` (`u1000`) to `//tools/go:go_quality_nogo` (closing `T037`).
    - Pin `golangci-lint` (or equivalent standard analyzers) via `multitool.lock.json` to enforce `gocognit` (≤ 10, ratcheted on every commit), `gocyclo` (≤ 10, ratcheted), `exhaustive`, `nestif`, `revive` (`indent-error-flow`), and `gosec`, retiring the 530-LOC bespoke `//tools/quality/complexity` tool once parity is verified.
    - Delete orphaned `scripts/quality/` and wire pinned `govulncheck`, `dupl`, and Gremlins (targeting real packages: `internal/protocol`, `internal/intake`, `internal/review`, `internal/publisher`) directly through Bazel targets in `tools/quality/`.
-2. **Add an automated Bazel unused-target reachability gate** in `tools/quality/check.sh` after deleting the 6 unreferenced `:sources` filegroups in `tools/deploy*` and `tools/quality*`.
+2. The proposed ratchet checks and custom Bazel unused-target gate are superseded by the standard that each tool's own settings define its targets.
 3. **Resolve the remaining CI-only Python (`tools/demo-recording/*.py`)** via one of two bounded paths (preferring Option A):
    - **Option A (Preferred)**: Port the remaining 8 CI demo scripts (~2,095 LOC) into Go alongside `tools/demo-recording/media` (already 1,361 LOC of Go), eliminating Python completely from the repository.
    - **Option B (Interim if Python stays for CI scripts)**: Adopt hermetic `rules_python` + pinned `ruff` (`C901`, `PLR`, `PT`, `F`, `S`, `SIM`, `RET`), `complexipy` ratchet, and `mypy`/`pyright` inside `tools/quality/check.sh` and `prek`.
