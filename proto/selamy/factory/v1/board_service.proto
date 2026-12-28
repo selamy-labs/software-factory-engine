@@ -42,6 +42,128 @@ message BoardView {
   repeated BoardColumn columns = 4;
   // Sanitized persistence failure, empty on success.
   string error = 5;
+  // Observed or synthetic project portfolios with epics, stories, tasks, PR order, and proof.
+  repeated BoardProject projects = 6;
+}
+
+// BoardProject groups outcome epics for a repository or synthetic sample portfolio.
+message BoardProject {
+  // Stable project identifier, such as owner/repository.
+  string key = 1;
+  // Escaped display title for the project.
+  string title = 2;
+  // Short summary of the project scope.
+  string summary = 3;
+  // Approved HTTPS project evidence URL, or empty when unsafe.
+  string url = 4;
+  // Outcome epics tracked under this project.
+  repeated BoardEpic epics = 5;
+}
+
+// BoardEpic describes an expandable outcome epic and its delivery stories.
+message BoardEpic {
+  // Stable epic identifier within the project.
+  string key = 1;
+  // Escaped outcome epic title.
+  string title = 2;
+  // Outcome statement describing what success looks like.
+  string outcome = 3;
+  // Current epic progress summary.
+  string status = 4;
+  // Approved HTTPS epic URL, or empty when unsafe.
+  string url = 5;
+  // Stories advancing this epic in delivery order.
+  repeated BoardStory stories = 6;
+}
+
+// BoardStory describes one inspectable story with tasks, ordered PRs, and proof.
+message BoardStory {
+  // Stable story identifier.
+  string key = 1;
+  // Escaped story title.
+  string title = 2;
+  // Current story readiness summary.
+  string status = 3;
+  // Assigned lane or owner, or unassigned when queued.
+  string owner = 4;
+  // Acceptance test summary exercised for the story.
+  string acceptance_test = 5;
+  // Concrete next action to advance the story.
+  string next_action = 6;
+  // Approved HTTPS story URL, or empty when unsafe.
+  string url = 7;
+  // True when the story is queued rather than active or verified.
+  bool queued = 8;
+  // Upstream dependencies or prerequisites for this story.
+  repeated string dependencies = 9;
+  // Tasks executing this story.
+  repeated BoardTask tasks = 10;
+  // Planned or existing pull requests in stack merge order.
+  repeated BoardPullRequest pull_requests = 11;
+  // Latest attached verification proof receipt, when present.
+  BoardProof proof = 12;
+  // Explicit requirements still needed when stack or proof is missing or stale.
+  repeated string still_needed = 13;
+}
+
+// BoardTask describes one task under a story.
+message BoardTask {
+  // Stable task identifier.
+  string key = 1;
+  // Escaped task deliverable title.
+  string title = 2;
+  // Assigned task owner or unassigned.
+  string owner = 3;
+  // Current task status.
+  string status = 4;
+  // Concrete next action for the task.
+  string next_action = 5;
+  // Planned or existing PR stack layer associated with this task.
+  string pull_request_layer = 6;
+  // Approved HTTPS task URL, or empty when unsafe.
+  string url = 7;
+  // Upstream task dependencies.
+  repeated string dependencies = 8;
+}
+
+// BoardPullRequest describes one planned or existing pull request in stack order.
+message BoardPullRequest {
+  // 1-based position in the planned or existing PR merge order.
+  int32 order = 1;
+  // Logical stack layer name.
+  string layer = 2;
+  // Escaped planned or existing pull request title.
+  string title = 3;
+  // Lifecycle status such as planned, open, checks green, or merged.
+  string status = 4;
+  // Pull request number, or 0 when still planned.
+  int64 pull_request_number = 5;
+  // Commit SHA bound to the pull request head, if opened.
+  string head_sha = 6;
+  // Approved HTTPS pull request URL, or empty when planned or unsafe.
+  string url = 7;
+  // Upstream PR layers this pull request depends on.
+  repeated string dependencies = 8;
+}
+
+// BoardProof captures the revision, CI run, media artifacts, and freshness of proof.
+message BoardProof {
+  // Expected current head SHA that proof must match.
+  string expected_head_sha = 1;
+  // Exact tested revision SHA recorded in the proof receipt.
+  string tested_revision = 2;
+  // True when the receipt belongs to an older revision than expected.
+  bool stale = 3;
+  // Human-readable proof status including stale or missing warnings.
+  string status = 4;
+  // CI run URL or identifier.
+  string ci_run = 5;
+  // Recorded MP4 artifact filename.
+  string mp4_artifact = 6;
+  // Recorded GIF artifact filename.
+  string gif_artifact = 7;
+  // Measured Bright Ratio summary.
+  string bright_ratio = 8;
 }
 
 // BoardSource describes one source's evidence freshness.
