@@ -1,8 +1,8 @@
 ## What and why
 
-<!-- One paragraph. Link the spec row (specs/NNN … FR-xxx / task Txxx). -->
+<!-- One paragraph. Link the relevant specification under specs/ (see specs/README.md). -->
 
-Spec row:
+Spec:
 
 ## How verified
 
@@ -15,7 +15,7 @@ bazelisk run //:check -- --base-sha <base>
 
 ## Evidence
 
-<!-- Path under specs/NNN-.../evidence/, or "none needed" with a reason. -->
+<!-- CI run URL, test/check output, or "none needed" with a reason. -->
 
 ## Checklist
 

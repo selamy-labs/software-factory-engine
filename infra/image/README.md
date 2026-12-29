@@ -1,13 +1,13 @@
 # Images
 
-Bazel builds all three images with `rules_oci`; there is no Dockerfile and no
+Bazel builds all five `oci_image` targets with `rules_oci`; there is no Dockerfile and no
 image step outside the graph. `factory-build` only orders Bazel, a smoke run and
 the push (`../deploy/cloudbuild-build.yaml.example`). Local, CI and Cloud Build run the
 same targets. Two clean output bases on one host gave identical digests; another
 host is untested.
 
 ```sh
-bazelisk build //infra/image:images      # the three OCI layouts
+bazelisk build //infra/image:images //infra/image:recording_publisher_image //infra/image:recording_poller_image
 bazelisk test //infra/image:image_test   # inspect the real outputs
 ```
 
@@ -15,6 +15,8 @@ bazelisk test //infra/image:image_test   # inspect the real outputs
 | --- | --- | --- |
 | `:controller_image` | `distroless/static-debian12:nonroot` by digest | static binary, job profile, model keys, tenants, rubric |
 | `:publisher_image` | same | static binary, tenants, rubric |
+| `:recording_publisher_image` | `debian:bookworm-slim` by digest | static binary, Python 3.11 runtime packages, CA certs, recording scripts |
+| `:recording_poller_image` | `distroless/static-debian12:nonroot` by digest | static binary |
 | `:worker_image` | `debian:bookworm-slim` by digest | the packages below, bazelisk, OpenCode, launcher, entry point, `nonroot` |
 
 ## Pins
@@ -57,11 +59,13 @@ binaries, absent tools, and that each library a kept ELF file needs is present
 the loaded worker image in several ways and requires the checks to notice.
 
 That is static evidence. It does not show that a program loads or runs: symbol
-versions and loader behaviour are runtime facts. `worker/smoke.sh` starts the
-tools, as `nonroot`, with no network, in Cloud Build before any push. It has
-never run: this development host has no Docker access and no user namespaces.
-The controller and publisher get static checks only: nothing starts them before
-B10. Neither check is P08 or B10.
+versions and loader behaviour are runtime facts. CI builds
+`:recording_publisher_tarball` and `:recording_poller_tarball`, loads them with
+`docker load`, and runs `recording_publisher_smoke.sh` and
+`recording_poller_smoke.sh`. `worker/smoke.sh` is not wired in CI
+(`//infra/image:smoke_verdict_test` checks its verdict script);
+`:controller_image` and `:publisher_image` receive static `image_test` checks
+only.
 
 ## Build mode
 
