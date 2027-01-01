@@ -189,15 +189,26 @@ def _sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def derive_revision_url(revision, run_url="", explicit_url=""):
+    if explicit_url:
+        return explicit_url
+    if run_url and "/actions/runs/" in run_url and revision:
+        base = run_url.split("/actions/runs/", 1)[0].rstrip("/")
+        return f"{base}/commit/{revision}"
+    return ""
+
+
 def render_comment(manifest, artifact_url="", prior_evidence=""):
     sha = manifest["commit"]
     run_url = manifest.get("run_url", "")
+    commit_url = manifest.get("commit_url") or derive_revision_url(sha, run_url)
+    rev_cell = f"[`{sha}`]({commit_url})" if commit_url else f"`{sha}`"
     run_cell = f"[CI run]({run_url})" if run_url else "local"
     lines = [
         COMMENT_MARKER,
         f"### Demo Evidence — Revision `{sha}`",
         "",
-        f"- **Tested revision**: `{sha}`",
+        f"- **Tested revision**: {rev_cell}",
         f"- **Run**: {run_cell}",
         "- **Feature-to-scene index**: `feature-scene-map.md` (lists every user story, failure/recovery chapter, assertion, and explicit gap)",
     ]
@@ -212,7 +223,7 @@ def render_comment(manifest, artifact_url="", prior_evidence=""):
     for rec in manifest["recordings"]:
         playable = rec["file"] if rec["file"] == rec["video_file"] else f"{rec['file']}, {rec['video_file']}"
         lines.append(
-            f"| `{rec['scenario']}` | {rec['visible_outcome']} | `{sha}` | {run_cell} | "
+            f"| `{rec['scenario']}` | {rec['visible_outcome']} | {rev_cell} | {run_cell} | "
             f"{rec['backend']} | `{rec['bright_ratio_fixed']}` ({rec['frames']} frames) | "
             f"`{playable}` | ![{rec['scenario']}]({rec['gif_file']}) (`{rec['gif_file']}`) |"
         )
@@ -242,6 +253,7 @@ def verify_directory(
     artifact_url="",
     comment_out=None,
     prior_evidence_path=None,
+    revision_url="",
 ):
     records = []
     for name in files:
@@ -287,8 +299,10 @@ def verify_directory(
             "backend": backend,
         })
 
+    commit_url = derive_revision_url(revision, run_url=run_url, explicit_url=revision_url)
     manifest = {
         "commit": revision,
+        "commit_url": commit_url,
         "run_kind": "CI" if run_url else "local",
         "run_url": run_url,
         "comment_file": "demo-evidence-comment.md",
@@ -309,6 +323,7 @@ def main():
     parser.add_argument("--decoder", required=True)
     parser.add_argument("--media-tool", default="")
     parser.add_argument("--revision", default="")
+    parser.add_argument("--revision-url", default="")
     parser.add_argument("--run-url", default="")
     parser.add_argument("--artifact-url", default="")
     parser.add_argument("--comment-out", type=Path, default=None)
@@ -326,6 +341,7 @@ def main():
         artifact_url=args.artifact_url,
         comment_out=args.comment_out,
         prior_evidence_path=args.prior_evidence,
+        revision_url=args.revision_url,
     )
 
 

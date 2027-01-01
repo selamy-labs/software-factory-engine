@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ type sceneSpec struct {
 	control        string
 	initialRefresh bool
 	failRepo       string
+	rateLimitRepo  string
 	writeWorkers   bool
 }
 
@@ -35,14 +37,30 @@ var hostedScenes = map[string]sceneSpec{
 	"hosted-story-portfolio":     {control: "paused"},
 	"film-multi-repo-healthy":    {control: "paused", initialRefresh: true, writeWorkers: true},
 	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second", writeWorkers: true},
+	"film-rate-limited":          {control: "paused", initialRefresh: true, rateLimitRepo: "fictional/second"},
 	"film-control-missing":       {control: "missing"},
 	"film-control-malformed":     {control: "malformed"},
+}
+
+func validSceneNames() []string {
+	names := make([]string, 0, len(hostedScenes))
+	for name := range hostedScenes {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 func sceneSpecFor(scene string) (sceneSpec, error) {
 	spec, ok := hostedScenes[scene]
 	if !ok {
-		return sceneSpec{}, fmt.Errorf("testfixture: unknown scene %q", scene)
+		return sceneSpec{}, fmt.Errorf(
+			"testfixture: unknown scene %q (omit --scene for the default fixture, or choose one of: %s)",
+			scene,
+			strings.Join(validSceneNames(), ", "),
+		)
 	}
 	return spec, nil
 }
@@ -60,7 +78,7 @@ func buildSceneSnapshot(scene string, now time.Time) (*factoryv1.BoardSnapshot, 
 		return filmPopulatedSnapshot(now), released, nil
 	case "film-stale":
 		return filmStaleSnapshot(now), false, nil
-	case "film-multi-repo", "film-multi-repo-healthy", "film-single-source-failure":
+	case "film-multi-repo", "film-multi-repo-healthy", "film-single-source-failure", "film-rate-limited":
 		return filmMultiRepoSnapshot(now), false, nil
 	case "hosted-cross-repo":
 		return hostedCrossRepoSnapshot(now), false, nil
@@ -121,6 +139,29 @@ func hostedSafeLinksSnapshot(now time.Time) *factoryv1.BoardSnapshot {
 	}
 }
 
+const (
+	defaultGitHubRateLimit      = 60
+	defaultGitHubRetryAfter     = 30 * time.Second
+	defaultSyntheticSourceError = "synthetic source unavailable"
+)
+
+var errGitHubRateLimited = errors.New("github: API rate limit exceeded")
+
+type gitHubRateLimitError struct {
+	Route      string
+	Limit      int64
+	Remaining  int64
+	RetryAfter time.Duration
+}
+
+func (e *gitHubRateLimitError) Error() string {
+	return fmt.Sprintf("github HTTP 429 rate limit exceeded on %s (limit=%d remaining=%d retry_after=%s)", e.Route, e.Limit, e.Remaining, e.RetryAfter)
+}
+
+func (e *gitHubRateLimitError) Unwrap() error {
+	return errGitHubRateLimited
+}
+
 type fakeSourceCall struct {
 	Repository string `json:"repository"`
 	Route      string `json:"route"`
@@ -129,12 +170,22 @@ type fakeSourceCall struct {
 }
 
 // FAKE: GitHub GraphQL/REST board API not wired in testfixture.
+// Simulates configurable provider delays, context cancellation, rate-limit
+// exhaustion/recovery, per-repo failures, and call-log receipts.
 // See https://github.com/selamy-labs/software-factory-engine/issues/32.
 type syntheticBoardAPI struct {
-	failRepo string
-	pass     atomic.Int64
-	mu       sync.Mutex
-	calls    []fakeSourceCall
+	failRepo       string
+	rateLimitRepo  string
+	delay          time.Duration
+	rateLimitAfter int64
+	rateLimitReset time.Duration
+	now            func() time.Time
+
+	pass       atomic.Int64
+	mu         sync.Mutex
+	calls      []fakeSourceCall
+	quotaCalls int64
+	reset      time.Time
 }
 
 func (s *syntheticBoardAPI) recordCall(repo, route, outcome, errMsg string) {
@@ -164,16 +215,19 @@ func routeRepo(route string) string {
 	}
 }
 
-func (s *syntheticBoardAPI) Get(_ context.Context, route string, out any) error {
+func (s *syntheticBoardAPI) Get(ctx context.Context, route string, out any) error {
 	repo := routeRepo(route)
+	if err := s.waitForProviderDelay(ctx); err != nil {
+		s.recordCall(repo, route, "error", err.Error())
+		return err
+	}
 	payload := s.responseFor(repo, route)
 	if payload == "" {
 		err := fmt.Errorf("unexpected synthetic board route: %s", route)
 		s.recordCall(repo, route, "error", err.Error())
 		return err
 	}
-	if s.failRepo != "" && repo == s.failRepo {
-		err := errors.New("synthetic source unavailable")
+	if err := s.checkFailure(repo, route); err != nil {
 		s.recordCall(repo, route, "failed", err.Error())
 		return err
 	}
@@ -183,6 +237,91 @@ func (s *syntheticBoardAPI) Get(_ context.Context, route string, out any) error 
 	}
 	s.recordCall(repo, route, "ok", "")
 	return nil
+}
+
+func (s *syntheticBoardAPI) waitForProviderDelay(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *syntheticBoardAPI) checkFailure(repo, route string) error {
+	if s.failRepo != "" && repo == s.failRepo {
+		return errors.New(defaultSyntheticSourceError)
+	}
+	if s.rateLimitRepo != "" && repo == s.rateLimitRepo {
+		return s.rateLimitError(route, 0)
+	}
+	return s.consumeQuota(route)
+}
+
+func (s *syntheticBoardAPI) consumeQuota(route string) error {
+	if s.rateLimitAfter <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.currentTime()
+	if !s.reset.IsZero() && !now.Before(s.reset) {
+		s.quotaCalls = 0
+		s.reset = time.Time{}
+	}
+	s.quotaCalls++
+	if s.quotaCalls <= s.rateLimitAfter {
+		return nil
+	}
+	if s.reset.IsZero() {
+		s.reset = now.Add(s.effectiveRateLimitReset())
+	}
+	return s.rateLimitError(route, s.retryAfterLocked(now))
+}
+
+func (s *syntheticBoardAPI) effectiveRateLimitReset() time.Duration {
+	if s.rateLimitReset > 0 {
+		return s.rateLimitReset
+	}
+	return defaultGitHubRetryAfter
+}
+
+func (s *syntheticBoardAPI) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *syntheticBoardAPI) retryAfterLocked(now time.Time) time.Duration {
+	if !s.reset.IsZero() && s.reset.After(now) {
+		return s.reset.Sub(now)
+	}
+	return s.effectiveRateLimitReset()
+}
+
+func (s *syntheticBoardAPI) rateLimitError(route string, retryAfter time.Duration) error {
+	limit := s.rateLimitAfter
+	if limit <= 0 {
+		limit = defaultGitHubRateLimit
+	}
+	if retryAfter <= 0 {
+		retryAfter = defaultGitHubRetryAfter
+	}
+	return &gitHubRateLimitError{
+		Route:      route,
+		Limit:      limit,
+		Remaining:  0,
+		RetryAfter: retryAfter,
+	}
 }
 
 type repoFixture struct {

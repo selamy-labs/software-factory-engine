@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/selamy-labs/software-factory-engine/bff"
@@ -42,6 +43,9 @@ func realMain(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func run(ctx context.Context, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("--config is required; pass --config <path> to a board configuration file (see README.md for local startup)")
+	}
 	cfg, err := board.LoadConfig(path)
 	if err != nil {
 		return err
