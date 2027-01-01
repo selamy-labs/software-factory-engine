@@ -3,6 +3,7 @@ import type {
   BoardCard,
   BoardColumn,
 } from "../../proto/selamy/factory/v1/board_service_pb.js";
+import { PortfolioView } from "./PortfolioView.js";
 import { useBoard } from "./useBoard.js";
 
 function WorkCard({ card }: { card: BoardCard }) {
@@ -97,6 +98,7 @@ function Board({
               </p>
             ))}
           </aside>
+          <PortfolioView projects={view.projects} />
           <main className="board-grid">
             {view.columns.map((column) => (
               <WorkColumn key={column.title} column={column} />

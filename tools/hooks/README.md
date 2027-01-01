@@ -14,4 +14,4 @@ catalogue and CI agree.
 (< 10 s), commit-msg, pre-push (< 2 min). `HOOK_JOBS` bounds Bazel
 parallelism inside a hook (default 4).
 
-**Owner.** Feature 002 (`contracts/hooks.md`).
+**Owner.** Feature 002.

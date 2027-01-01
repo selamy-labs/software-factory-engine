@@ -17,8 +17,7 @@ import (
 // field as a level-3 heading followed by the field's text; an empty optional
 // field renders as `_No response_`.
 const (
-	headingPrefix = "### "
-	noResponse    = "_No response_"
+	noResponse = "_No response_"
 
 	sectionSummary    = "summary"
 	sectionAcceptance = "acceptance criteria"
@@ -68,22 +67,6 @@ func ValidateForm(body, marker string) error {
 // Acceptance Criteria (at least one checklist item) and valid Scope sections.
 func formComplete(body, marker string) bool {
 	return ValidateForm(body, marker) == nil
-}
-
-func hasValidScope(body string) bool {
-	sections, err := FormSections(body)
-	if err != nil {
-		return false
-	}
-	sectionPrefixes, err := validateScope(sections)
-	if err != nil {
-		return false
-	}
-	fullPrefixes, err := fixture.ParseAllowedScopePrefixes(body)
-	if err != nil {
-		return false
-	}
-	return slices.Equal(fullPrefixes, sectionPrefixes)
 }
 
 func validateScope(sections map[string]string) ([]string, error) {

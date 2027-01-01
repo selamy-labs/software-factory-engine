@@ -39,6 +39,7 @@ export default async function browserCoverage() {
   }
   for (const source of [
     "web/app/App.tsx",
+    "web/app/PortfolioView.tsx",
     "web/app/useBoard.ts",
     "web/app/main.tsx",
   ]) {

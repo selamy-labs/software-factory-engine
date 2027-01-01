@@ -1,8 +1,8 @@
 # internal/protocol
 
 **Purpose.** The pure item state machine: `Next(state, event)`, `Terminal`,
-`HoldsSlot`. No I/O, so the protocol is property-tested against the
-invariants in `specs/002-.../data-model.md` (I1, I5, I9).
+`HoldsSlot`. No I/O, so the protocol is property-tested against its
+invariants (I1, I5, I9).
 
 **What to read first.** The `transitions` table in `protocol.go`; it is the
 executable form of the data model's state diagram.

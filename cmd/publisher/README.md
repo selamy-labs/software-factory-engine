@@ -1,9 +1,7 @@
 # cmd/publisher
 
-**Purpose.** The `factory-publisher` Cloud Run Job (plan.md *Passes*,
-contracts/infrastructure.md *Invocation*, layer 10;
-contracts/publication.md): one bounded `publisher.Pass` per invocation
-over the real adapters: the state and artifacts buckets
+**Purpose.** The `factory-publisher` Cloud Run Job: one bounded
+`publisher.Pass` per invocation over the real adapters: the state and artifacts buckets
 (`store.NewGCS`), GitHub as the `factory-publisher` App
 (`internal/github.Client`, which also serves the issue read through
 `publisher.IssueSource`), the tenant policies (`publisher.DirPolicies`)
@@ -17,8 +15,8 @@ is harmless.
 | --- | --- | --- |
 | `FACTORY_STATE_BUCKET`, `FACTORY_ARTIFACTS_BUCKET` | yes | the two buckets |
 | `FACTORY_RELEASE` | yes | the release revision (logged on every line) |
-| `FACTORY_PUBLISHER_APP_ID` | yes | the `factory-publisher` GitHub App ID (B2), a positive integer |
-| `FACTORY_PUBLISHER_APP_KEY_SECRET` | yes | the SecretReference of its private key, `projects/<p>/secrets/factory-publisher-app-key` (layer 6) |
+| `FACTORY_PUBLISHER_APP_ID` | yes | the `factory-publisher` GitHub App ID, a positive integer |
+| `FACTORY_PUBLISHER_APP_KEY_SECRET` | yes | the SecretReference of its private key, e.g. `projects/<p>/secrets/factory-publisher-app-key` |
 | `FACTORY_TENANTS_DIR` | no | default `/infra/profiles/tenants`, baked in by //infra/image:publisher_image |
 | `FACTORY_RUBRIC_PATH` | no | default `/specs/002-single-worker-batch-pilot/rubric.md`, baked in likewise |
 
@@ -39,20 +37,15 @@ in `wire.go`.
 
 **Decisions.**
 
-- The runtime root sets `FACTORY_RELEASE` today (layer 10); the other
-  required variables above are additions this binary needs and the
-  runtime root (`ops/software-factory-runtime`) must set.
 - The App key is read from Secret Manager by reference with the job's
   own metadata-server token (`gcp.SecretManager` over `gcp.Metadata`);
   the installation is resolved per repository by the client. The
   publisher service account needs `secretmanager.versions.access` on
   `factory-publisher-app-key` only.
-- The issue (title and Scope) is read with the publisher App too. B2
-  registers `factory-publisher` with contents:write, pull_requests:write
-  and checks:read; reading a (non-pull-request) issue needs
-  **issues:read**, so either B2 adds it or the read fails explicitly
-  (GitHub answers 403/404 and the pass exits 1). Nothing is published
-  without the scope check.
+- The issue (title and Scope) is read with the publisher App, which requires
+  `contents:write`, `pull_requests:write`, `checks:read`, and `issues:read`
+  (missing `issues:read` fails explicitly: GitHub answers 403/404 and the
+  pass exits 1). Nothing is published without the scope check.
 - The rubric is pinned with `publisher.LoadRubric` under
   `specs/002-single-worker-batch-pilot/rubric.md`, the controller's
   `RubricRepositoryPath`, so the receipt step accepts exactly the review
@@ -69,8 +62,6 @@ in `wire.go`.
 `run` over the store and GitHub fakes (nothing to do, lease held,
 undecided policy, missing rubric, pass failures, every usage error) and
 `wireGCP` over a local Storage endpoint and a local stand-in for the
-metadata server, Secret Manager and the GitHub API. Only `main` is
-untested. Deployed (B10): `gcloud run jobs execute factory-publisher`
-with no item: one `pass complete` line with an empty item.
+metadata server, Secret Manager and the GitHub API. Only `main` is untested.
 
-**Owner.** Feature 002, T023/T026 integration.
+**Owner.** Feature 002.

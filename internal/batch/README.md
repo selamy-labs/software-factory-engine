@@ -3,8 +3,8 @@
 **Purpose.** The Cloud Batch port: `Create` (idempotent by the deterministic
 job ID `{item}-{epoch}`), `Get` (Queued / Running / Succeeded / Failed /
 Cancelling / Cancelled / Deleting with create, start and end times),
-`Cancel` and `Delete` (terminal jobs only). It is the executable form of
-contracts/job.md *Retries* and *Observation*: `maxRetryCount` is always 0,
+`Cancel` and `Delete` (terminal jobs only). Enforces retry and
+observation invariants: `maxRetryCount` is always 0,
 the image is referenced by digest only, every job carries the labels
 `item`, `epoch`, `kind` (I6, A6), and an ambiguous creation is resolved by
 `Get`, never by a second submission (F06).

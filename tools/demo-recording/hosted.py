@@ -151,6 +151,15 @@ HOSTED_SCENARIOS: List[Dict[str, str]] = [
         "status": "open_gap_verified_fixture",
         "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
     },
+    {
+        "title": "hosted 16 inspect synthetic epic story tasks pr order and stale proof",
+        "id": "hosted-16-synthetic-story-inspection",
+        "checklist_row": "Inspect synthetic epic, story, tasks, PR order, and stale proof",
+        "layout": "desktop (1280x720)",
+        "receipt_kind": "accepted_correlated",
+        "status": "implemented",
+        "acceptance_spec": "specs/002-single-worker-batch-pilot/spec.md",
+    },
 ]
 
 _SCENARIO_BY_TITLE = {item["title"]: item for item in HOSTED_SCENARIOS}

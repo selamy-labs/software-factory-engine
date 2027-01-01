@@ -141,8 +141,13 @@ jobs:
           hosted_archive="$(bazelisk info bazel-testlogs)/web/e2e/hosted_story_test/test.outputs/outputs.zip"
           python3 tools/demo-recording/public_fixture.py --fixture-bin "$testfixture_bin" --factoryboard-bin "$factoryboard_bin" \
             --out "$DEMO_OUTPUT/hosted/public-fixture-result.json" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL"
+          mp4_encoder="$(command -v ffmpeg || true)"
+          if [ -z "$mp4_encoder" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+            mp4_encoder="$(command -v ffmpeg)"
+          fi
           python3 tools/demo-recording/hosted.py "$hosted_archive" "$DEMO_OUTPUT/hosted" --decoder "$ffmpeg" --media-tool "$media" \
-            --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" --public-fixture-result "$DEMO_OUTPUT/hosted/public-fixture-result.json"
+            --mp4-encoder "$mp4_encoder" --run-url "$CI_RUN_URL" --revision-url "$CI_REVISION_URL" --public-fixture-result "$DEMO_OUTPUT/hosted/public-fixture-result.json"
 
       - name: Package verified story media for the Factory publisher
         if: github.event_name == 'pull_request'
@@ -207,6 +212,7 @@ jobs:
             ${{ runner.temp }}/synthetic-demo/gap-shots/*.gif
             ${{ runner.temp }}/synthetic-demo/gap-shots/manifest.json
             ${{ runner.temp }}/synthetic-demo/gap-shots/demo-evidence-comment.md
+            ${{ runner.temp }}/synthetic-demo/hosted/*.mp4
             ${{ runner.temp }}/synthetic-demo/hosted/*.webm
             ${{ runner.temp }}/synthetic-demo/hosted/*.gif
             ${{ runner.temp }}/synthetic-demo/hosted/*.receipt.json

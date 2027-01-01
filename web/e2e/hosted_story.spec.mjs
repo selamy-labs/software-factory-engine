@@ -428,3 +428,45 @@ test("hosted 15 open gap missing and malformed pause control fail closed", async
   expect(receipts.length).toBeGreaterThanOrEqual(2);
   expect(receipts.every((r) => r.mode === "PAUSED — control unavailable")).toBe(true);
 });
+
+test("hosted 16 inspect synthetic epic story tasks pr order and stale proof", async ({ page }, testInfo) => {
+  const dir = await makeTempDir("hosted-16-");
+  const receiptPath = path.join(dir, "receipts.jsonl");
+  const responses = trackConnectResponses(page);
+  stack = await startBoard("hosted-story-portfolio", "", { receiptLog: receiptPath });
+
+  await signIn(page);
+  await expect(page.getByRole("button", { name: "Open project" })).toBeVisible();
+  await hold(900);
+
+  await page.getByRole("button", { name: "Open project" }).click();
+  await expect(page.getByRole("button", { name: "Expand epic" })).toBeVisible();
+  await hold(900);
+
+  await page.getByRole("button", { name: "Expand epic" }).click();
+  await page.getByRole("button", { name: /Story #3/ }).click();
+  const detail = page.locator(".story-detail");
+  await expect(detail).toContainText("selamy-labs-bot");
+  await expect(detail).toContainText("Task #4a");
+  await expect(detail).toContainText("Task #4b");
+  await expect(detail).toContainText("Pinned base commit a1b2c3d4");
+  await expect(detail).toContainText("#1 · engine-inspect-synthetic-story/1");
+  await expect(detail).toContainText("#2 · engine-inspect-synthetic-story/2");
+  await expect(detail).toContainText("hosted-16-synthetic-story-inspection.mp4");
+  await expect(detail).toContainText("0.9240 (32 frames)");
+  await hold(1200);
+
+  await page.getByRole("button", { name: /Story #105/ }).click();
+  await expect(detail).toContainText("Missing PR stack");
+  await expect(detail).toContainText("Missing proof");
+  await expect(page.getByRole("region", { name: "What is still needed" })).toContainText("Missing stack");
+  await hold(1100);
+
+  await page.getByRole("button", { name: /Story #107/ }).click();
+  await expect(detail).toContainText("STALE RECEIPT");
+  await expect(detail).toContainText("0000111122223333444455556666777788889999");
+  await hold(1100);
+
+  const receipts = await attachAcceptedReceipt(testInfo, responses, receiptPath, { story: "#3", task: "#4" });
+  expect(receipts[0].projects).toBe(1);
+});

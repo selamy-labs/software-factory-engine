@@ -123,7 +123,7 @@ class HostedVerificationTests(unittest.TestCase):
             bundle.writestr("report.json", json.dumps({"suites": [{"specs": specs}]}))
         return archive
 
-    def test_verifies_all_15_hosted_scenarios_and_renders_manifest(self):
+    def test_verifies_all_hosted_scenarios_and_renders_manifest(self):
         archive = self._build_archive()
         dest = self.root / "hosted-out"
         pub_path = self.root / "public-fixture-result.json"
@@ -167,6 +167,8 @@ class HostedVerificationTests(unittest.TestCase):
         self.assertIn("hosted-11-connection-recovery.mp4", comment)
         self.assertIn("Clean-Checkout Public Fixture Result", comment)
         self.assertIn("bff-2", comment)
+        self.assertIn("hosted-16-synthetic-story-inspection.mp4", comment)
+        self.assertIn("hosted-16-synthetic-story-inspection.gif", comment)
 
     def test_fails_closed_on_missing_scenario_or_leaked_denied_owner_call(self):
         missing = self._build_archive(skip_id="hosted-15-control-missing-malformed")

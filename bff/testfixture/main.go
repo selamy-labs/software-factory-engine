@@ -58,6 +58,7 @@ type wireReceipt struct {
 	Mode      string              `json:"mode,omitempty"`
 	Sources   []wireReceiptSource `json:"sources,omitempty"`
 	Columns   []wireReceiptColumn `json:"columns,omitempty"`
+	Projects  int                 `json:"projects,omitempty"`
 	Error     string              `json:"error,omitempty"`
 }
 
@@ -76,6 +77,7 @@ type fixtureOptions struct {
 type boardGRPCServer struct {
 	factoryv1.UnimplementedBoardServiceServer
 	service    *core.Service
+	projects   []*factoryv1.BoardProject
 	receiptLog string
 	outageCall int64
 	onRecover  func()
@@ -103,6 +105,7 @@ func (s *boardGRPCServer) InspectBoard(ctx context.Context, req *factoryv1.Inspe
 		s.writeReceipt(seq, reqID, "error", status.Code(err), nil)
 		return nil, err
 	}
+	attachSceneProjects(resp.GetView(), s.projects)
 	s.writeReceipt(seq, reqID, "accepted", codes.OK, resp.GetView())
 	return resp, nil
 }
@@ -137,6 +140,7 @@ func (s *boardGRPCServer) writeReceipt(seq int64, reqID, outcome string, code co
 		for _, col := range view.GetColumns() {
 			rec.Columns = append(rec.Columns, wireReceiptColumn{Title: col.GetTitle(), Count: len(col.GetCards())})
 		}
+		rec.Projects = len(view.GetProjects())
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -188,7 +192,7 @@ func startGRPCBackendWithServer(service *core.Service, backend *boardGRPCServer)
 }
 
 func startGRPCBackendWithOptions(service *core.Service, opts fixtureOptions) (*grpc.ClientConn, func(), error) {
-	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
+	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, projects: sceneProjects(opts.scene), receiptLog: opts.receiptLog, outageCall: opts.outageCall})
 }
 
 func openFixtureStore(stateDir string) (store.Store, string, bool, error) {
@@ -503,6 +507,7 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 	defer cleanup()
 	backend := &boardGRPCServer{
 		service:    service,
+		projects:   sceneProjects(opts.scene),
 		receiptLog: opts.receiptLog,
 		outageCall: opts.outageCall,
 		onRecover: func() {
