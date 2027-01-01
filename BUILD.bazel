@@ -4,6 +4,7 @@ load("@npm//:defs.bzl", "npm_link_all_packages")
 
 exports_files([
     ".github/ISSUE_TEMPLATE/factory-task.yml",
+    ".golangci.yml",
     ".pre-commit-config.yaml",
     "MODULE.bazel",
     "MODULE.bazel.lock",

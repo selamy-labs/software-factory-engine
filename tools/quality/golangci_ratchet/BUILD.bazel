@@ -1,0 +1,25 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "golangci_ratchet_lib",
+    srcs = [
+        "driver.go",
+        "main.go",
+        "ratchet.go",
+    ],
+    importpath = "github.com/selamy-labs/software-factory-engine/tools/quality/golangci_ratchet",
+    visibility = ["//tools/quality:__pkg__"],
+)
+
+go_binary(
+    name = "golangci_ratchet",
+    embed = [":golangci_ratchet_lib"],
+    visibility = ["//tools/quality:__pkg__"],
+)
+
+go_test(
+    name = "golangci_ratchet_test",
+    size = "small",
+    srcs = ["ratchet_test.go"],
+    embed = [":golangci_ratchet_lib"],
+)

@@ -38,6 +38,7 @@
   "tools/quality": 90.0,
   "tools/quality/complexity": 90.0,
   "tools/quality/coverage_check": 90.0,
+  "tools/quality/golangci_ratchet": 90.0,
   "tools/quality/workflow_policy": 90.0,
   "web/app": 90.0,
   "web/client": 90.0

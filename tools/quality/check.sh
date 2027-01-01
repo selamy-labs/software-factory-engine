@@ -51,6 +51,7 @@ shell-lint          pre-commit  shellcheck -S warning on shell files
 proto-format        pre-commit  buf format
 go-format           pre-commit  gofmt -l through the Bazel Go SDK
 complexity          pre-commit  cognitive complexity ceiling <= 10 (gocognit)
+go-lint             pre-commit  golangci-lint (gocyclo/gocognit/nestif/exhaustive/revive/gosec/unused) ratchet
 merge-markers       pre-commit  no conflict markers in staged files
 secrets             pre-commit  gitleaks on the staged diff / git history
 spelling            pre-commit  typos
@@ -261,6 +262,139 @@ check_initial_complexity() {
       exit failed
     }
   ' tools/quality/complexity_initial_baseline.txt - <<<"$measurements"
+}
+
+gate_go-lint() {
+  local gl_bin ratchet_bin go_bin goroot
+  gl_bin="$(tool GOLANGCI_LINT)"
+  ratchet_bin="$(tool GOLANGCI_RATCHET)"
+  go_bin="$(readlink -f "$(tool GO_BIN)")" || return 1
+  goroot="$(dirname "$(dirname "$go_bin")")"
+
+  local whole_tree=1 scope_files=()
+  if [ ${#files[@]} -gt 0 ]; then
+    whole_tree=0
+    local x
+    for x in "${files[@]}"; do
+      case "$x" in
+        .golangci.yml | tools/quality/golangci_lint_ratchet.json)
+          whole_tree=1
+          ;;
+        *.go)
+          if [ -f "$x" ]; then
+            scope_files+=("$x")
+          fi
+          ;;
+      esac
+    done
+    if [ "$whole_tree" -eq 0 ] && [ ${#scope_files[@]} -eq 0 ]; then
+      return 0
+    fi
+  fi
+
+  local use_bazel=0
+  if [ "${GO_LINT_NO_BAZEL:-0}" != "1" ] && [ -f MODULE.bazel ] && [ -n "${GOPACKAGESDRIVER_RAW:-}" ]; then
+    use_bazel=1
+  fi
+
+  local pkgs=()
+  if [ "$use_bazel" -eq 1 ]; then
+    local non_manual_pkgs=()
+    mapfile -t non_manual_pkgs < <(bazelisk query --output=package 'kind("^(go_library|go_test) rule$", //... except attr(tags, "[\[\] ,]manual[\[\] ,]|^manual$", //...))' | sort -u) || return 1
+    if [ "$whole_tree" -eq 1 ]; then
+      local p
+      for p in "${non_manual_pkgs[@]}"; do
+        pkgs+=("./$p")
+      done
+    else
+      local -A allowed_pkg=()
+      local p d
+      for p in "${non_manual_pkgs[@]}"; do
+        allowed_pkg["$p"]=1
+      done
+      local -A seen_pkg=()
+      for x in "${scope_files[@]}"; do
+        d="$(dirname "$x")"
+        d="${d#./}"
+        if [ -n "${allowed_pkg[$d]:-}" ] && [ -z "${seen_pkg[$d]:-}" ]; then
+          seen_pkg["$d"]=1
+          pkgs+=("./$d")
+        fi
+      done
+    fi
+  else
+    if [ "$whole_tree" -eq 1 ]; then
+      pkgs=("./...")
+    else
+      local -A seen_pkg=()
+      local d
+      for x in "${scope_files[@]}"; do
+        d="$(dirname "$x")"
+        if [ "$d" = "." ]; then
+          d="."
+        else
+          d="./${d#./}"
+        fi
+        if [ -z "${seen_pkg[$d]:-}" ]; then
+          seen_pkg["$d"]=1
+          pkgs+=("$d")
+        fi
+      done
+    fi
+  fi
+
+  [ ${#pkgs[@]} -eq 0 ] && return 0
+
+  local tmpdir report driver_wrap base_ratchet rc=0
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/go-lint.XXXXXX") || return 1
+  report="$tmpdir/report.json"
+  driver_wrap="$tmpdir/driver.sh"
+  base_ratchet=""
+
+  local env_args=("GOROOT=$goroot" "PATH=$goroot/bin:$PATH")
+  if [ "$use_bazel" -eq 1 ]; then
+    local raw_driver
+    raw_driver="$(readlink -f "$(tool GOPACKAGESDRIVER_RAW)")" || {
+      rm -rf "$tmpdir"
+      return 1
+    }
+    cat >"$driver_wrap" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+BUILD_WORKSPACE_DIRECTORY="$PWD" BUILD_WORKING_DIRECTORY="$PWD" "$raw_driver" "\$@" | "$ratchet_bin" patch-driver
+EOF
+    chmod +x "$driver_wrap" || {
+      rm -rf "$tmpdir"
+      return 1
+    }
+    env_args+=("GOPACKAGESDRIVER=$driver_wrap" "GOPACKAGESDRIVER_BAZEL=bazelisk")
+  fi
+
+  env "${env_args[@]}" "$gl_bin" run \
+    --config .golangci.yml \
+    --output.json.path "$report" \
+    --output.text.path /dev/null \
+    --issues-exit-code 0 \
+    "${pkgs[@]}" || rc=$?
+
+  if [ "$rc" -eq 0 ]; then
+    local check_args=(check --report "$report" --ratchet tools/quality/golangci_lint_ratchet.json --workspace "$PWD")
+    if [ -n "$base_sha" ] && git cat-file -e "$base_sha:tools/quality/golangci_lint_ratchet.json" 2>/dev/null; then
+      base_ratchet="$tmpdir/base_ratchet.json"
+      git show "$base_sha:tools/quality/golangci_lint_ratchet.json" >"$base_ratchet" || rc=$?
+      check_args+=(--base-ratchet "$base_ratchet")
+    fi
+    if [ "$rc" -eq 0 ]; then
+      if [ "$whole_tree" -eq 0 ]; then
+        "$ratchet_bin" "${check_args[@]}" "${scope_files[@]}" || rc=$?
+      else
+        "$ratchet_bin" "${check_args[@]}" || rc=$?
+      fi
+    fi
+  fi
+
+  rm -rf "$tmpdir"
+  return "$rc"
 }
 
 gate_actionlint() { "$(tool ACTIONLINT)" -config-file .github/actionlint.yaml; }

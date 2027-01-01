@@ -6,6 +6,7 @@ exports_files([
     "README.md",
     "check.sh",
     "complexity_initial_baseline.txt",
+    "golangci_lint_ratchet.json",
     "package_coverage_floors.json",
     "suppression_allowlist.txt",
     "workflow_policy_baseline.txt",
@@ -17,17 +18,24 @@ sh_binary(
     name = "check",
     srcs = ["check.sh"],
     data = [
+        "golangci_lint_ratchet.json",
         "workflow_policy_baseline.txt",
         "//:.gitleaks.toml",
+        "//:.golangci.yml",
         "//:_typos.toml",
         "//:api-linter.yaml",
         "//tools/quality/complexity",
         "//tools/quality/coverage_check",
+        "//tools/quality/golangci_ratchet",
         "//tools/quality/workflow_policy",
         "@com_github_googleapis_api_linter_v2//cmd/api-linter",
+        "@go_sdk//:bin/go",
         "@go_sdk//:bin/gofmt",
+        "@go_sdk//:files",
+        "@io_bazel_rules_go//go/tools/gopackagesdriver",
         "@multitool//tools/actionlint",
         "@multitool//tools/gitleaks",
+        "@multitool//tools/golangci-lint",
         "@multitool//tools/shellcheck",
         "@multitool//tools/shfmt",
         "@multitool//tools/typos",
@@ -40,7 +48,11 @@ sh_binary(
         "BUF": "$(rootpath @rules_buf_toolchains//:buf)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
         "GITLEAKS": "$(rootpath @multitool//tools/gitleaks)",
+        "GO_BIN": "$(rootpath @go_sdk//:bin/go)",
         "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
+        "GOLANGCI_LINT": "$(rootpath @multitool//tools/golangci-lint)",
+        "GOLANGCI_RATCHET": "$(rootpath //tools/quality/golangci_ratchet)",
+        "GOPACKAGESDRIVER_RAW": "$(rootpath @io_bazel_rules_go//go/tools/gopackagesdriver)",
         "SHELLCHECK": "$(rootpath @multitool//tools/shellcheck)",
         "SHFMT": "$(rootpath @multitool//tools/shfmt)",
         "TYPOS": "$(rootpath @multitool//tools/typos)",
@@ -98,6 +110,28 @@ sh_test(
     env = {
         "CHECK": "$(rootpath check.sh)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
+    },
+)
+
+# End-to-end planted-violation proof for the pinned golangci-lint ratchet gate.
+sh_test(
+    name = "golangci_lint_gate_test",
+    size = "small",
+    srcs = ["golangci_lint_gate_test.sh"],
+    data = [
+        "check.sh",
+        "//:.golangci.yml",
+        "//tools/quality/golangci_ratchet",
+        "@go_sdk//:bin/go",
+        "@go_sdk//:files",
+        "@multitool//tools/golangci-lint",
+    ],
+    env = {
+        "CHECK": "$(rootpath check.sh)",
+        "GO_BIN": "$(rootpath @go_sdk//:bin/go)",
+        "GOLANGCI_CONFIG": "$(rootpath //:.golangci.yml)",
+        "GOLANGCI_LINT": "$(rootpath @multitool//tools/golangci-lint)",
+        "GOLANGCI_RATCHET": "$(rootpath //tools/quality/golangci_ratchet)",
     },
 )
 

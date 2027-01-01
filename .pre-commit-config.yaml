@@ -76,6 +76,11 @@ repos:
         entry: tools/hooks/run.sh gate complexity
         language: system
         files: '\.go$'
+      - id: go-lint
+        name: go-lint (golangci-lint complexity/exhaustive/revive/gosec/unused ratchet)
+        entry: tools/hooks/run.sh gate go-lint
+        language: system
+        files: '(\.go$|^\.golangci\.yml$|^tools/quality/golangci_lint_ratchet\.json$)'
 
       # ---- commit-msg ------------------------------------------------------
       - id: commit-message
