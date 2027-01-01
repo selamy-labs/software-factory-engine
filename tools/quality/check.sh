@@ -51,6 +51,7 @@ shell-lint          pre-commit  shellcheck -S warning on shell files
 proto-format        pre-commit  buf format
 go-format           pre-commit  gofmt -l through the Bazel Go SDK
 complexity          pre-commit  cognitive complexity ceiling <= 10 (gocognit)
+python-ruff         pre-commit  ruff (E,F,W,I,B,UP,C901,PLR,PT; max-complexity <= 10) with ratchet
 merge-markers       pre-commit  no conflict markers in staged files
 secrets             pre-commit  gitleaks on the staged diff / git history
 spelling            pre-commit  typos
@@ -264,6 +265,229 @@ check_initial_complexity() {
 }
 
 gate_actionlint() { "$(tool ACTIONLINT)" -config-file .github/actionlint.yaml; }
+
+gate_python-ruff() {
+  local tool_bin config="ruff.toml" baseline="tools/quality/python_ruff_baseline.txt"
+  tool_bin="$(tool RUFF)"
+  if [ ! -x "$tool_bin" ]; then
+    printf 'python-ruff analyzer missing or not executable: %s\n' "$tool_bin" >&2
+    return 1
+  fi
+  if [ ! -f "$config" ]; then
+    printf 'python-ruff config missing: %s\n' "$config" >&2
+    return 1
+  fi
+  if [ ! -f "$baseline" ]; then
+    printf 'python-ruff baseline missing: %s\n' "$baseline" >&2
+    return 1
+  fi
+  if [ -n "$base_sha" ] && git cat-file -e "${base_sha}:${baseline}" 2>/dev/null; then
+    check_python_ruff_baseline_monotonic "$base_sha" "$baseline" || return 1
+  fi
+  local f subset=0 whole=0 x
+  if [ ${#files[@]} -gt 0 ]; then
+    for x in "${files[@]}"; do
+      if [ "$x" = "$config" ] || [ "$x" = "$baseline" ]; then
+        whole=1
+        break
+      fi
+    done
+    if [ "$whole" = 1 ]; then
+      mapfile -t f < <(git ls-files | grep -E '\.py$' | grep -vE '^\.specify/' || true)
+    else
+      mapfile -t f < <(pick '\.py$')
+      subset=1
+    fi
+  else
+    mapfile -t f < <(pick '\.py$')
+  fi
+  local existing=() file
+  for file in "${f[@]}"; do
+    [ -f "$file" ] && existing+=("$file")
+  done
+  if [ ${#existing[@]} -eq 0 ]; then
+    if [ "$subset" = 0 ]; then
+      check_python_ruff_ratchet "$baseline" 0 "" ""
+      return
+    fi
+    return 0
+  fi
+  local out rc=0
+  out=$("$tool_bin" check --no-cache --config "$config" --output-format=concise "${existing[@]}" 2>&1) || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    printf '%s\n' "$out" >&2
+    return "$rc"
+  fi
+  local checked_list
+  checked_list=$(printf '%s\n' "${existing[@]}")
+  check_python_ruff_ratchet "$baseline" "$subset" "$checked_list" "$out"
+}
+
+check_python_ruff_baseline_monotonic() {
+  local base_ref="$1" baseline="$2" base_tmp rc=0
+  base_tmp=$(mktemp "${TMPDIR:-/tmp}/python-ruff-base.XXXXXX") || return 1
+  if ! git show "${base_ref}:${baseline}" >"$base_tmp"; then
+    rm -f "$base_tmp"
+    return 1
+  fi
+  awk -v base_file="$base_tmp" '
+    /^[[:space:]]*#/ || NF == 0 { next }
+    FILENAME == base_file {
+      if ($1 == "count" && NF == 4) {
+        old_cnt[$2 " " $3] = $4 + 0
+      } else if ($1 == "metric" && NF == 5) {
+        old_max[$2 " " $3] = $4 + 0
+        old_sum[$2 " " $3] = $5 + 0
+      }
+      next
+    }
+    $1 == "count" && NF == 4 {
+      k = $2 " " $3
+      v = $4 + 0
+      if (!(k in old_cnt) || v > old_cnt[k]) {
+        printf "python-ruff: baseline count increased for %s (was %d, now %d)\n", k, (k in old_cnt ? old_cnt[k] : 0), v > "/dev/stderr"
+        failed = 1
+      }
+      next
+    }
+    $1 == "metric" && NF == 5 {
+      k = $2 " " $3
+      mx = $4 + 0
+      sm = $5 + 0
+      if (!(k in old_max) || mx > old_max[k] || sm > old_sum[k]) {
+        printf "python-ruff: baseline metric increased for %s (was max=%d sum=%d, now max=%d sum=%d)\n", k, (k in old_max ? old_max[k] : 0), (k in old_sum ? old_sum[k] : 0), mx, sm > "/dev/stderr"
+        failed = 1
+      }
+      next
+    }
+    {
+      printf "python-ruff: invalid baseline entry: %s\n", $0 > "/dev/stderr"
+      failed = 1
+    }
+    END { exit failed }
+  ' "$base_tmp" "$baseline" || rc=$?
+  rm -f "$base_tmp"
+  return "$rc"
+}
+
+check_python_ruff_ratchet() {
+  local baseline="$1" subset="$2" checked_list="$3" ruff_out="$4" checked_tmp rc=0
+  checked_tmp=$(mktemp "${TMPDIR:-/tmp}/python-ruff-checked.XXXXXX") || return 1
+  if [ -n "$checked_list" ]; then
+    printf '%s\n' "$checked_list" >"$checked_tmp"
+  fi
+  awk -v baseline_file="$baseline" -v checked_file="$checked_tmp" -v subset="$subset" '
+    FILENAME == baseline_file {
+      if ($0 ~ /^[[:space:]]*#/ || NF == 0) next
+      if ($1 == "count" && NF == 4 && $3 ~ /^[A-Z]+[0-9]+$/ && $4 ~ /^[1-9][0-9]*$/) {
+        k = $2 " " $3
+        if (k in base_cnt) {
+          printf "python-ruff: duplicate baseline count entry: %s\n", k > "/dev/stderr"
+          failed = 1
+        }
+        base_cnt[k] = $4 + 0
+        next
+      }
+      if ($1 == "metric" && NF == 5 && $3 ~ /^(C901|PLR091[12357])$/ && $4 ~ /^[1-9][0-9]*$/ && $5 ~ /^[1-9][0-9]*$/ && ($5 + 0) >= ($4 + 0)) {
+        k = $2 " " $3
+        if (k in base_max) {
+          printf "python-ruff: duplicate baseline metric entry: %s\n", k > "/dev/stderr"
+          failed = 1
+        }
+        base_max[k] = $4 + 0
+        base_sum[k] = $5 + 0
+        next
+      }
+      printf "python-ruff: invalid baseline entry: %s\n", $0 > "/dev/stderr"
+      failed = 1
+      next
+    }
+    FILENAME == checked_file {
+      if (NF > 0) {
+        p = $0
+        sub(/^\.\//, "", p)
+        checked[p] = 1
+      }
+      next
+    }
+    {
+      if (NF == 0) next
+      if ($0 ~ /^All checks passed!$/ || $0 ~ /^Found [0-9]+ errors?\.$/ || $0 ~ /^\[\*\] [0-9]+ fixable/ || $0 ~ /^[0-9]+ unsafe fix(es)? available with / || $0 ~ /^No fixes available/) next
+      if ($0 ~ /^[^[:space:]]+:[0-9]+:[0-9]+: [A-Z]+[0-9]+ /) {
+        file = $1
+        sub(/:[0-9]+:[0-9]+:$/, "", file)
+        sub(/^\.\//, "", file)
+        code = $2
+        k = file " " code
+        act_cnt[k]++
+        if (sample_n[k] < 5) {
+          samples[k] = samples[k] "  " $0 "\n"
+          sample_n[k]++
+        }
+        if (code ~ /^(C901|PLR091[12357])$/) {
+          if (match($0, /\([0-9]+ > [0-9]+\)/)) {
+            val = substr($0, RSTART + 1, RLENGTH - 2)
+            sub(/ > .*$/, "", val)
+            val += 0
+            if (!(k in act_max) || val > act_max[k]) act_max[k] = val
+            act_sum[k] += val
+          } else {
+            printf "python-ruff: could not parse metric value: %s\n", $0 > "/dev/stderr"
+            failed = 1
+          }
+        }
+        next
+      }
+      printf "python-ruff: unparsed diagnostic: %s\n", $0 > "/dev/stderr"
+      failed = 1
+    }
+    END {
+      for (k in act_cnt) {
+        b = (k in base_cnt) ? base_cnt[k] : 0
+        if (act_cnt[k] > b) {
+          printf "python-ruff: violation ceiling exceeded for %s (actual %d > baseline %d)\n%s", k, act_cnt[k], b, samples[k] > "/dev/stderr"
+          failed = 1
+        }
+      }
+      for (k in act_max) {
+        bm = (k in base_max) ? base_max[k] : 0
+        bs = (k in base_sum) ? base_sum[k] : 0
+        if (act_max[k] > bm || act_sum[k] > bs) {
+          printf "python-ruff: metric ceiling exceeded for %s (actual max=%d sum=%d > baseline max=%d sum=%d)\n%s", k, act_max[k], act_sum[k], bm, bs, samples[k] > "/dev/stderr"
+          failed = 1
+        }
+      }
+      for (k in base_cnt) {
+        f = k
+        sub(/ [^ ]+$/, "", f)
+        if (subset == 1 && !(f in checked)) continue
+        a = (k in act_cnt) ? act_cnt[k] : 0
+        if (a < base_cnt[k]) {
+          printf "python-ruff: stale baseline count for %s (actual %d < baseline %d); tighten %s\n", k, a, base_cnt[k], baseline_file > "/dev/stderr"
+          failed = 1
+        }
+      }
+      for (k in base_max) {
+        if (!(k in base_cnt)) {
+          printf "python-ruff: orphan metric baseline without count for %s\n", k > "/dev/stderr"
+          failed = 1
+        }
+        f = k
+        sub(/ [^ ]+$/, "", f)
+        if (subset == 1 && !(f in checked)) continue
+        am = (k in act_max) ? act_max[k] : 0
+        as = (k in act_sum) ? act_sum[k] : 0
+        if (am < base_max[k] || as < base_sum[k]) {
+          printf "python-ruff: stale baseline metric for %s (actual max=%d sum=%d < baseline max=%d sum=%d); tighten %s\n", k, am, as, base_max[k], base_sum[k], baseline_file > "/dev/stderr"
+          failed = 1
+        }
+      }
+      exit failed
+    }
+  ' "$baseline" "$checked_tmp" - <<<"$ruff_out" || rc=$?
+  rm -f "$checked_tmp"
+  return "$rc"
+}
 
 gate_zizmor() { "$(tool ZIZMOR)" --min-severity low --persona regular .github/workflows; }
 

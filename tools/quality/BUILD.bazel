@@ -7,6 +7,7 @@ exports_files([
     "check.sh",
     "complexity_initial_baseline.txt",
     "package_coverage_floors.json",
+    "python_ruff_baseline.txt",
     "suppression_allowlist.txt",
     "workflow_policy_baseline.txt",
 ])
@@ -17,10 +18,12 @@ sh_binary(
     name = "check",
     srcs = ["check.sh"],
     data = [
+        "python_ruff_baseline.txt",
         "workflow_policy_baseline.txt",
         "//:.gitleaks.toml",
         "//:_typos.toml",
         "//:api-linter.yaml",
+        "//:ruff.toml",
         "//tools/quality/complexity",
         "//tools/quality/coverage_check",
         "//tools/quality/workflow_policy",
@@ -28,6 +31,7 @@ sh_binary(
         "@go_sdk//:bin/gofmt",
         "@multitool//tools/actionlint",
         "@multitool//tools/gitleaks",
+        "@multitool//tools/ruff",
         "@multitool//tools/shellcheck",
         "@multitool//tools/shfmt",
         "@multitool//tools/typos",
@@ -41,6 +45,7 @@ sh_binary(
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
         "GITLEAKS": "$(rootpath @multitool//tools/gitleaks)",
         "GOFMT": "$(rootpath @go_sdk//:bin/gofmt)",
+        "RUFF": "$(rootpath @multitool//tools/ruff)",
         "SHELLCHECK": "$(rootpath @multitool//tools/shellcheck)",
         "SHFMT": "$(rootpath @multitool//tools/shfmt)",
         "TYPOS": "$(rootpath @multitool//tools/typos)",
@@ -98,6 +103,23 @@ sh_test(
     env = {
         "CHECK": "$(rootpath check.sh)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
+    },
+)
+
+# Planted-violation and ratchet regression for check.sh's python-ruff gate.
+sh_test(
+    name = "python_ruff_gate_test",
+    size = "small",
+    srcs = ["python_ruff_gate_test.sh"],
+    data = [
+        "check.sh",
+        "//:ruff.toml",
+        "@multitool//tools/ruff",
+    ],
+    env = {
+        "CHECK": "$(rootpath check.sh)",
+        "RUFF": "$(rootpath @multitool//tools/ruff)",
+        "RUFF_CONFIG": "$(rootpath //:ruff.toml)",
     },
 )
 

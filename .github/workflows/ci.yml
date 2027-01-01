@@ -79,6 +79,16 @@ jobs:
             bazelisk run //:check
           fi
 
+      - name: Python ruff ratchet
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bazelisk run //:check -- --base-sha "$BASE" --gate python-ruff
+          else
+            bazelisk run //:check -- --gate python-ruff
+          fi
+
       - name: Dependency drift
         run: |
           bazelisk run @io_bazel_rules_go//go -- mod tidy -e -diff
