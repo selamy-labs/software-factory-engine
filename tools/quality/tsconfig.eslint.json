@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "../../web/app/**/*.ts",
+    "../../web/app/**/*.tsx",
+    "../../web/client/**/*.ts",
+    "../../web/client/**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules",
+    "bazel-*"
+  ]
+}

@@ -76,6 +76,11 @@ repos:
         entry: tools/hooks/run.sh gate complexity
         language: system
         files: '\.go$'
+      - id: ts-eslint
+        name: ts-eslint (ESLint complexity/depth/switch-exhaustiveness/vitest ratchet)
+        entry: tools/hooks/run.sh gate ts-eslint
+        language: system
+        files: '(^web/(app|client)/.*\.tsx?$|^tsconfig\.json$|^tools/quality/(eslint\.config\.mjs|tsconfig\.eslint\.json|ts_eslint_ratchet\.json)$)'
 
       # ---- commit-msg ------------------------------------------------------
       - id: commit-message

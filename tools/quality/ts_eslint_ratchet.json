@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "rules": ["@typescript-eslint/switch-exhaustiveness-check","complexity","max-depth","no-else-return","vitest/max-expects","vitest/no-disabled-tests","vitest/no-focused-tests","vitest/no-identical-title"],
+  "files": {
+    "web/app/App.tsx": {"complexity":{"count":1,"max":12,"sum":12}}
+  }
+}
