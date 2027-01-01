@@ -76,8 +76,8 @@ func job(id, extra string) string {
 
 // factoryConcurrency is the repository's ci.yml concurrency block.
 const factoryConcurrency = `concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1') && format('pr-first-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 `
 
 const prPushMerge = "on:\n  pull_request:\n  push:\n    branches: [main]\n  merge_group:\n"
@@ -241,6 +241,10 @@ func TestConcurrencyRule(t *testing.T) {
 		{"cancel true", concurrency("on: pull_request\n", prOnlyForm, "true"), 1},
 		{"cancel widened to push", concurrency(allOn, scopedForm, "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"), 1},
 		{"cancel by exclusion", concurrency(allOn, scopedForm, "${{ github.event_name != 'push' }}"), 1},
+		{"old non-rerun-safe ci.yml group rejected", concurrency(allOn, "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}", prCancel), 1},
+		{"rerun-safe group with pull_request-only cancel rejected", concurrency(allOn, scopedForm, prCancel), 1},
+		{"pull_request-only group with rerun-safe cancel rejected", concurrency("on: pull_request\n", prOnlyForm, prFirstCancel), 1},
+		{"unreviewed group and unreviewed cancel reports both", concurrency(allOn, "${{ github.workflow }}-${{ github.run_id }}", "true"), 2},
 		{"job-level cancel true", "on: push\njobs:\n" + job("a", "    concurrency:\n      group: "+scopedForm+"\n      cancel-in-progress: true\n"), 1},
 		{"job-level cancel limited to pull_request", "on: push\njobs:\n" + job("a", "    concurrency:\n      group: "+scopedForm+"\n      cancel-in-progress: "+prCancel+"\n"), 1},
 		{"job-level constant group replaces pending jobs", "on: push\njobs:\n" + job("a", "    concurrency: deploy\n"), 1},
@@ -273,7 +277,7 @@ func TestConcurrencyRule(t *testing.T) {
 	})
 }
 
-const scopedForm = "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}"
+const scopedForm = "${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'pull_request' && github.run_attempt == '1') && format('pr-first-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}"
 
 // Any group that is not a reviewed form, however plausible, is rejected.
 func TestPropertyUnreviewedGroupIsRejected(t *testing.T) {
@@ -300,13 +304,13 @@ func TestPropertyUnreviewedGroupIsRejected(t *testing.T) {
 func TestPropertyInnerWhitespaceMutationIsRejected(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		// Arrange
-		form := rapid.SampledFrom([]string{prOnlyForm, scopedForm}).Draw(rt, "form")
-		at := rapid.IntRange(1, len(form)-1).Draw(rt, "at")
+		f := rapid.SampledFrom(allowedGroups).Draw(rt, "form")
+		at := rapid.IntRange(1, len(f.text)-1).Draw(rt, "at")
 		blank := rapid.SampledFrom([]string{" ", "\t", "  "}).Draw(rt, "blank")
-		group := form[:at] + blank + form[at:]
+		group := f.text[:at] + blank + f.text[at:]
 
 		// Act
-		got := count(check(rt, concurrency("on: pull_request\n", "\""+group+"\"", prCancel)), RuleConcurrency)
+		got := count(check(rt, concurrency("on: pull_request\n", "\""+group+"\"", f.cancel)), RuleConcurrency)
 
 		// Assert
 		if got != 1 {
@@ -340,7 +344,11 @@ func TestPropertyUnreviewedCancelIsRejected(t *testing.T) {
 		cancel := rapid.SampledFrom([]string{"true", "false", "${{ true }}", "${{ github.event_name != 'push' }}",
 			"${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
 			"${{ startsWith(github.event_name, 'pull_request') }}", "${{ github.event_name == 'pull_request_target' }}",
-			"${{ github.event_name == 'pull_request ' }}", "${{github.event_name == 'pull_request'}}"}).Draw(rt, "cancel")
+			"${{ github.event_name == 'pull_request ' }}", "${{github.event_name == 'pull_request'}}",
+			prCancel,
+			"${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}",
+			"${{ github.event_name == 'pull_request' || github.run_attempt == '1' }}",
+			"${{ github.event_name == 'pull_request' && github.run_attempt == '1 ' }}"}).Draw(rt, "cancel")
 
 		// Act
 		got := count(check(rt, concurrency(allOn, scopedForm, cancel)), RuleConcurrency)
@@ -708,19 +716,19 @@ func prWorkflow(group, cancel string) string {
 	return "on: pull_request\nconcurrency:\n  group: " + group + "\n  cancel-in-progress: " + cancel + "\njobs:\n" + job("a", "")
 }
 
-func groupForms() []string {
-	var out []string
+func policyTargets() []target {
+	out := make([]target, 0, 2*len(allowedGroups)+1)
 	for _, f := range allowedGroups {
-		out = append(out, f.text)
+		f := f
+		out = append(out,
+			target{"group", []string{f.text}, "    ", func(v string) string { return prWorkflow(v, f.cancel) }},
+			target{"cancel-in-progress", []string{f.cancel}, "    ", func(v string) string { return prWorkflow(f.text, v) }},
+		)
 	}
-	return out
+	return append(out, target{"if", excludingGuards, "      ", func(v string) string { return prOK + deploy + "    if: " + v + "\n" + step }})
 }
 
-var targets = []target{
-	{"group", groupForms(), "    ", func(v string) string { return prWorkflow(v, prCancel) }},
-	{"cancel-in-progress", []string{allowedCancel}, "    ", func(v string) string { return prWorkflow(prOnlyForm, v) }},
-	{"if", excludingGuards, "      ", func(v string) string { return prOK + deploy + "    if: " + v + "\n" + step }},
-}
+var targets = policyTargets()
 
 // reviewedTarget draws a field and one of its reviewed forms.
 func reviewedTarget(rt *rapid.T) (target, string) {
