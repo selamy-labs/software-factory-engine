@@ -18,7 +18,6 @@ var (
 	// System environment keys
 	KeyPath                    = Key{name: "PATH"}
 	KeyHome                    = Key{name: "HOME"}
-	KeyUser                    = Key{name: "USER"}
 	KeyTmpdir                  = Key{name: "TMPDIR"}
 	KeyXdgRuntimeDir           = Key{name: "XDG_RUNTIME_DIR"}
 	KeyBatchMachineType        = Key{name: "BATCH_MACHINE_TYPE"}
