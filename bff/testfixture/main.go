@@ -61,6 +61,7 @@ type wireReceipt struct {
 	Sources   []wireReceiptSource `json:"sources,omitempty"`
 	Columns   []wireReceiptColumn `json:"columns,omitempty"`
 	FakeCalls []fakeSourceCall    `json:"fake_calls,omitempty"`
+	Projects  int                 `json:"projects,omitempty"`
 	Error     string              `json:"error,omitempty"`
 }
 
@@ -79,6 +80,7 @@ type boardGRPCServer struct {
 	api        *syntheticBoardAPI
 	scene      string
 	control    string
+	projects   []*factoryv1.BoardProject
 	receiptLog string
 	outageCall int64
 	onRecover  func()
@@ -106,6 +108,7 @@ func (s *boardGRPCServer) InspectBoard(ctx context.Context, req *factoryv1.Inspe
 		s.writeReceipt(seq, reqID, "error", status.Code(err), nil)
 		return nil, err
 	}
+	attachSceneProjects(resp.GetView(), s.projects)
 	s.writeReceipt(seq, reqID, "accepted", codes.OK, resp.GetView())
 	return resp, nil
 }
@@ -134,6 +137,7 @@ func populateReceiptView(rec *wireReceipt, view *factoryv1.BoardView) {
 	for _, col := range view.GetColumns() {
 		rec.Columns = append(rec.Columns, wireReceiptColumn{Title: col.GetTitle(), Count: len(col.GetCards())})
 	}
+	rec.Projects = len(view.GetProjects())
 }
 
 func (s *boardGRPCServer) writeReceipt(seq int64, reqID, outcome string, code codes.Code, view *factoryv1.BoardView) {
@@ -201,7 +205,7 @@ func startGRPCBackendWithServer(service *core.Service, backend *boardGRPCServer)
 
 func startGRPCBackendWithOptions(service *core.Service, opts fixtureOptions) (*grpc.ClientConn, func(), error) {
 	spec, _ := sceneSpecFor(opts.scene)
-	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, scene: opts.scene, control: spec.control, receiptLog: opts.receiptLog, outageCall: opts.outageCall})
+	return startGRPCBackendWithServer(service, &boardGRPCServer{service: service, scene: opts.scene, control: spec.control, projects: sceneProjects(opts.scene), receiptLog: opts.receiptLog, outageCall: opts.outageCall})
 }
 
 func openFixtureStore(stateDir string) (store.Store, string, bool, error) {
@@ -473,6 +477,7 @@ func runWithOptions(ctx context.Context, opts fixtureOptions, readiness io.Write
 		api:        api,
 		scene:      opts.scene,
 		control:    spec.control,
+		projects:   sceneProjects(opts.scene),
 		receiptLog: opts.receiptLog,
 		outageCall: opts.outageCall,
 		onRecover: func() {

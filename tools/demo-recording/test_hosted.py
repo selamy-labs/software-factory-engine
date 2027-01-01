@@ -168,7 +168,7 @@ class HostedVerificationTests(unittest.TestCase):
             bundle.writestr("report.json", json.dumps({"suites": [{"specs": specs}]}))
         return archive
 
-    def test_verifies_all_15_hosted_scenarios_and_renders_manifest(self):
+    def test_verifies_all_hosted_scenarios_and_renders_manifest(self):
         archive = self._build_archive()
         dest = self.root / "hosted-out"
         manifest = hosted_mod.verify_hosted_archive(
@@ -191,6 +191,8 @@ class HostedVerificationTests(unittest.TestCase):
             self.assertIn(f, h15["wire_receipt_summary"])
         for ext in ("mp4", "gif", "webm"):
             self.assertTrue((dest / f"hosted-15-control-missing-malformed.{ext}").is_file())
+        self.assertIn("hosted-16-synthetic-story-inspection.mp4", comment)
+        self.assertIn("hosted-16-synthetic-story-inspection.gif", comment)
 
     def test_single_source_failure_rejects_shortcut_or_missing_fake_proof(self):
         base = self._receipt_for("single_source_failure_correlated")

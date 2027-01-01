@@ -1,9 +1,6 @@
 # cmd/launcher
 
-**Purpose.** The worker image's entry point (T027;
-specs/002-single-worker-batch-pilot/contracts/job.md, *Launcher*;
-contracts/infrastructure.md, *Credential handoff*; contracts/hooks.md
-FR-009). `//infra/image:worker_image` packs it at
+**Purpose.** The worker image's entry point. `//infra/image:worker_image` packs it at
 `/usr/local/bin/launcher`; the image's entry point execs it and fails
 explicitly (exit 70, with its own message) if it is missing.
 
@@ -59,7 +56,7 @@ One attempt, in order:
    publisher's ID checks. The scripted critic stamps the same round. Every failure of a
    `REVIEW` attempt (`critic-no-manifest`, `critic-manifest-invalid`,
    `agent-exit-N`, `run-bound`, …) is reported as `infra_failure`
-   (contracts/review.md: a failed review attempt counts as infra).
+   (a failed review attempt counts as infra).
 8. Measure peak memory (`/proc/self/status` VmHWM and children's
    `ru_maxrss`), disk (`du -sb`) and inodes (`statfs`); PUT `manifest.json`
    then `logs/launcher.log` to the signed URLs from `credentials.json` and
@@ -106,10 +103,9 @@ URL, a temporary repository bundled with `git bundle`, a fake `bazelisk`
 and fake `opencode` scripts; refusal, infra-failure, fixture work, scripted
 critic (SHIP/REVISE, checked with `review.ValidateManifest`), agent work
 and critic, upload failures, the P08 assertion that only the provided URLs
-are addressed, and a property that no key-shaped token survives in the
-log. P08 on the real image (as user 65532) is deployed evidence (T031).
+are addressed, and a property that no key-shaped token survives in the log.
 
-**Owner.** Feature 002, T027.
+**Owner.** Feature 002.
 
 ## Tenant commit identity
 
@@ -121,4 +117,4 @@ production fallback to the fixture seed identity. These fields are independent
 of the Co-Authored-By trailer. The publisher verifies actual signatures because
 an agent can deliberately override its environment. Missing legacy request
 fields are refused before credential fetch; roll out compatible controller
-and launcher images together. Tenant identity decisions remain unset here.
+and launcher images together. Tenant identity comes from the tenant policies at admission and controller render time.

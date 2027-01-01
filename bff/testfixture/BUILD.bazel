@@ -5,12 +5,14 @@ go_library(
     testonly = True,
     srcs = [
         "main.go",
+        "portfolio.go",
         "scenes.go",
     ],
     importpath = "github.com/selamy-labs/software-factory-engine/bff/testfixture",
     deps = [
         "//bff",
         "//core",
+        "//internal/board",
         "//internal/store",
         "//proto/selamy/factory/v1:factory_go_proto",
         "@org_golang_google_grpc//:go_default_library",

@@ -207,7 +207,8 @@ func doneToday(item *factoryv1.BoardItem, now time.Time, location *time.Location
 	return ts.AsTime().In(location).Format("2006-01-02") == now.In(location).Format("2006-01-02")
 }
 
-func safeLink(raw, repository string) string {
+// SafeLink permits only direct HTTPS GitHub URLs belonging to repository.
+func SafeLink(raw, repository string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || parsed.Host != "github.com" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return ""
@@ -219,7 +220,7 @@ func safeLink(raw, repository string) string {
 }
 
 func projectCard(item *factoryv1.BoardItem, source *factoryv1.RepositoryObservation, snapshot *factoryv1.BoardSnapshot, now time.Time, location *time.Location, age time.Duration) (card, int) {
-	entry := card{Key: source.GetRepository() + "/" + item.GetKey(), Title: item.GetTitle(), URL: safeLink(item.GetUrl(), source.GetRepository()), Status: item.GetStatus()}
+	entry := card{Key: source.GetRepository() + "/" + item.GetKey(), Title: item.GetTitle(), URL: SafeLink(item.GetUrl(), source.GetRepository()), Status: item.GetStatus()}
 	index := 0
 	if item.GetPullRequestNumber() > 0 {
 		index = 2

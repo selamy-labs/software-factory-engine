@@ -1,10 +1,11 @@
 # cmd/factoryctl
 
-**Purpose.** The operator CLI of contracts/intake.md *Who calls it*
-(T021's caller, built with T026): `admit` builds an `IntakeRequest` from
+**Purpose.** The operator CLI: `admit` builds an `IntakeRequest` from
 flags, runs `intake.Admit` against the state bucket and the GitHub
 reader, and prints the `IntakeDecision` as protojson. `park` parks one
-item for the operator (contracts/publication.md, *Operator park*).
+item for the operator. `submit`, `status`, and `result` call the local Core
+loopback gRPC service (`cli.Run` over `--endpoint`, default `127.0.0.1:8080`,
+with optional `--token-file`).
 
 ```text
 bazelisk run //cmd/factoryctl -- admit \
@@ -24,6 +25,18 @@ bazelisk run //cmd/factoryctl -- admit \
 ```text
 bazelisk run //cmd/factoryctl -- park --item items/<id> --reason <text> \
   [--state-bucket <bucket>]
+```
+
+```text
+bazelisk run //cmd/factoryctl -- submit --repository owner/name --issue N \
+  --key <key> [--label <label>] [--model-key <secret>] [--requester <name>] \
+  [--endpoint 127.0.0.1:8080] [--token-file <path>]
+
+bazelisk run //cmd/factoryctl -- status --name items/<id> \
+  [--endpoint 127.0.0.1:8080] [--token-file <path>]
+
+bazelisk run //cmd/factoryctl -- result --name items/<id> --epoch <n> \
+  [--artifact manifest] [--endpoint 127.0.0.1:8080] [--token-file <path>]
 ```
 
 `park` moves the item to `PARKED` (`PARKED_REASON_OPERATOR`, the reason
@@ -48,18 +61,19 @@ limits left at 0 stay absent so intake fills the pilot defaults (D10);
 (`model_route: none`); pair it with
 `--spec specs/002-single-worker-batch-pilot/fixture-task.md`. Admitting a
 `fixture:` item against the default spec (`spec.md`, which has no `Scope`) or a
-spec whose `Scope` omits `specs/002-single-worker-batch-pilot/evidence/fixture.md`
+spec whose `Scope` omits `fixture.EvidencePath`
 is refused at admission before any item or decision record is created (exit 1),
-preventing wasted Cloud Batch runs (3 rounds / 6 jobs), whereas real GitHub issue
-admission (`T032`) uses the issue's `### Scope` section.
+preventing wasted Cloud Batch runs, whereas real GitHub issue
+admission uses the issue's `### Scope` section.
 
 **What to read first.** `run`, `admit` and `loadConfig` in `main.go`;
-`park` and `parkable` in `park.go`.
+`park` and `parkable` in `park.go`; `cli.Run` in `cli/cli.go`.
 
-**Dry run.** `dryrun_test.go` (F45) runs `admit` for the T031 and T032 paths
-over the checked-in tenant files, `model-keys.json`, form and specs, with only
-GitHub and the bucket faked. `TestDryRunCommitAuthorIsTheOnlyRefusal` pins the
-blank `commit_author`, so the reviewed D-F change must remove it.
+**Dry run.** `dryrun_test.go` runs `admit` over the checked-in tenant files,
+`model-keys.json`, form and specs, with only GitHub and the bucket faked.
+`example-org.json` has `commit_author` decided (`example-publisher[bot]`) and
+admits, while `example-partner.json` still leaves `commit_author` blank and is
+refused `TENANT_POLICY_UNDECIDED` (`TestDryRunCommitAuthorIsTheOnlyRefusal`).
 
 **Decisions.**
 
@@ -113,4 +127,4 @@ local endpoint, and `park` (a READY item parked and the next issue
 admitted; every refusal, the lost CAS, every usage error). Only `main`
 is untested.
 
-**Owner.** Feature 002, T026.
+**Owner.** Feature 002.

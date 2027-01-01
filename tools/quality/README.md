@@ -11,7 +11,8 @@ exceptions to the CI efficiency rules in `workflow_policy/`).
 **API.** `bazelisk run //:check [-- --base-sha <sha> | --gate <name> [files] | --list]`;
 `bazelisk run //:coverage.check -- --lcov <report> --floors <json> [--base-floors <json>]`.
 
-**How to use and test.** `bazelisk test //tools/quality/...`. To add a gate
-see CONTRIBUTING *Adding a gate*. Floors may only rise.
+**How to use and test.** `bazelisk test //tools/quality/...`. Add gates in
+`check.sh` and wire them in `.pre-commit-config.yaml` (checked by
+`//tools/hooks:parity_test`). Floors may only rise.
 
-**Owner.** Feature 002 (`contracts/hooks.md`).
+**Owner.** Feature 002.

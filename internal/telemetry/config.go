@@ -27,7 +27,6 @@ type Config struct {
 	ShutdownTimeoutMS int      `json:"shutdown_timeout_ms"`
 }
 
-const ConfigEnv = "FACTORY_TELEMETRY_CONFIG"
 const maxConfigBytes = 4096
 
 var identityPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$`)
