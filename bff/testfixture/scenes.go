@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ type sceneSpec struct {
 	initialRefresh bool
 	failRepo       string
 	rateLimitRepo  string
+	writeWorkers   bool
 }
 
 var hostedScenes = map[string]sceneSpec{
@@ -33,7 +35,8 @@ var hostedScenes = map[string]sceneSpec{
 	"hosted-cross-repo":          {control: "paused"},
 	"hosted-safe-links":          {control: "paused"},
 	"hosted-story-portfolio":     {control: "paused"},
-	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second"},
+	"film-multi-repo-healthy":    {control: "paused", initialRefresh: true, writeWorkers: true},
+	"film-single-source-failure": {control: "paused", initialRefresh: true, failRepo: "fictional/second", writeWorkers: true},
 	"film-rate-limited":          {control: "paused", initialRefresh: true, rateLimitRepo: "fictional/second"},
 	"film-control-missing":       {control: "missing"},
 	"film-control-malformed":     {control: "malformed"},
@@ -75,14 +78,12 @@ func buildSceneSnapshot(scene string, now time.Time) (*factoryv1.BoardSnapshot, 
 		return filmPopulatedSnapshot(now), released, nil
 	case "film-stale":
 		return filmStaleSnapshot(now), false, nil
-	case "film-multi-repo":
+	case "film-multi-repo", "film-multi-repo-healthy", "film-single-source-failure", "film-rate-limited":
 		return filmMultiRepoSnapshot(now), false, nil
 	case "hosted-cross-repo":
 		return hostedCrossRepoSnapshot(now), false, nil
 	case "hosted-safe-links":
 		return hostedSafeLinksSnapshot(now), false, nil
-	case "film-single-source-failure", "film-rate-limited":
-		return filmMultiRepoSnapshot(now), false, nil
 	default:
 		return nil, false, fmt.Errorf("testfixture: unknown scene %q", scene)
 	}
@@ -161,11 +162,17 @@ func (e *gitHubRateLimitError) Unwrap() error {
 	return errGitHubRateLimited
 }
 
-// syntheticBoardAPI simulates the GitHub REST and GraphQL API for the
-// credentialless public fixture, including configurable provider delays,
-// context cancellation, rate-limit exhaustion/recovery, and per-repo failures,
-// instead of live GitHub calls or full board.API route coverage.
-// Tracked in https://github.com/selamy-labs/software-factory-engine/issues/32.
+type fakeSourceCall struct {
+	Repository string `json:"repository"`
+	Route      string `json:"route"`
+	Outcome    string `json:"outcome"`
+	Error      string `json:"error,omitempty"`
+}
+
+// FAKE: GitHub GraphQL/REST board API not wired in testfixture.
+// Simulates configurable provider delays, context cancellation, rate-limit
+// exhaustion/recovery, per-repo failures, and call-log receipts.
+// See https://github.com/selamy-labs/software-factory-engine/issues/32.
 type syntheticBoardAPI struct {
 	failRepo       string
 	rateLimitRepo  string
@@ -174,24 +181,62 @@ type syntheticBoardAPI struct {
 	rateLimitReset time.Duration
 	now            func() time.Time
 
-	pass  atomic.Int64
-	mu    sync.Mutex
-	calls int64
-	reset time.Time
+	pass       atomic.Int64
+	mu         sync.Mutex
+	calls      []fakeSourceCall
+	quotaCalls int64
+	reset      time.Time
+}
+
+func (s *syntheticBoardAPI) recordCall(repo, route, outcome, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, fakeSourceCall{Repository: repo, Route: route, Outcome: outcome, Error: errMsg})
+}
+
+func (s *syntheticBoardAPI) snapshotCalls() []fakeSourceCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]fakeSourceCall(nil), s.calls...)
+}
+
+func routeRepo(route string) string {
+	switch {
+	case strings.HasPrefix(route, "repos/fictional/second/"),
+		strings.Contains(route, "repo%3Afictional%2Fsecond+"),
+		strings.Contains(route, "owner%3A%22fictional%22%2Cname%3A%22second%22"):
+		return "fictional/second"
+	case strings.HasPrefix(route, "repos/fictional/project/"),
+		strings.Contains(route, "repo%3Afictional%2Fproject+"),
+		strings.Contains(route, "owner%3A%22fictional%22%2Cname%3A%22project%22"):
+		return "fictional/project"
+	default:
+		return ""
+	}
 }
 
 func (s *syntheticBoardAPI) Get(ctx context.Context, route string, out any) error {
+	repo := routeRepo(route)
 	if err := s.waitForProviderDelay(ctx); err != nil {
+		s.recordCall(repo, route, "error", err.Error())
 		return err
 	}
-	if err := s.checkFailure(route); err != nil {
-		return err
-	}
-	payload := s.responseFor(route)
+	payload := s.responseFor(repo, route)
 	if payload == "" {
-		return fmt.Errorf("unexpected synthetic board route: %s", route)
+		err := fmt.Errorf("unexpected synthetic board route: %s", route)
+		s.recordCall(repo, route, "error", err.Error())
+		return err
 	}
-	return json.Unmarshal([]byte(payload), out)
+	if err := s.checkFailure(repo, route); err != nil {
+		s.recordCall(repo, route, "failed", err.Error())
+		return err
+	}
+	if err := json.Unmarshal([]byte(payload), out); err != nil {
+		s.recordCall(repo, route, "error", err.Error())
+		return err
+	}
+	s.recordCall(repo, route, "ok", "")
+	return nil
 }
 
 func (s *syntheticBoardAPI) waitForProviderDelay(ctx context.Context) error {
@@ -211,11 +256,11 @@ func (s *syntheticBoardAPI) waitForProviderDelay(ctx context.Context) error {
 	}
 }
 
-func (s *syntheticBoardAPI) checkFailure(route string) error {
-	if s.failRepo != "" && strings.Contains(route, s.failRepo) {
+func (s *syntheticBoardAPI) checkFailure(repo, route string) error {
+	if s.failRepo != "" && repo == s.failRepo {
 		return errors.New(defaultSyntheticSourceError)
 	}
-	if s.rateLimitRepo != "" && strings.Contains(route, s.rateLimitRepo) {
+	if s.rateLimitRepo != "" && repo == s.rateLimitRepo {
 		return s.rateLimitError(route, 0)
 	}
 	return s.consumeQuota(route)
@@ -229,11 +274,11 @@ func (s *syntheticBoardAPI) consumeQuota(route string) error {
 	defer s.mu.Unlock()
 	now := s.currentTime()
 	if !s.reset.IsZero() && !now.Before(s.reset) {
-		s.calls = 0
+		s.quotaCalls = 0
 		s.reset = time.Time{}
 	}
-	s.calls++
-	if s.calls <= s.rateLimitAfter {
+	s.quotaCalls++
+	if s.quotaCalls <= s.rateLimitAfter {
 		return nil
 	}
 	if s.reset.IsZero() {
@@ -279,34 +324,88 @@ func (s *syntheticBoardAPI) rateLimitError(route string, retryAfter time.Duratio
 	}
 }
 
-func repoFromRoute(route string) string {
-	if !strings.HasPrefix(route, "repos/") {
-		return "fictional/project"
-	}
-	parts := strings.Split(route, "/")
-	if len(parts) < 3 {
-		return "fictional/project"
-	}
-	return parts[1] + "/" + parts[2]
+type repoFixture struct {
+	pr                     int
+	issues, pulls, graphql string
 }
 
-func (s *syntheticBoardAPI) responseFor(route string) string {
-	pass := s.pass.Load()
+var syntheticRepoFixtures = map[string]repoFixture{
+	"fictional/project": {
+		pr:      204,
+		issues:  `[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/fictional/project/issues/101"},{"number":102,"title":"Healthy repo active issue #102%s","html_url":"https://github.com/fictional/project/issues/102"}]`,
+		pulls:   `[{"number":204,"title":"PR #204: Healthy source green review%s","html_url":"https://github.com/fictional/project/pull/204","state":"open"}]`,
+		graphql: `{"data":{"repository":{"p204":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`,
+	},
+	"fictional/second": {
+		pr:      301,
+		issues:  `[{"number":201,"title":"fictional/second #201: Healthy secondary issue%s","html_url":"https://github.com/fictional/second/issues/201"}]`,
+		pulls:   `[{"number":301,"title":"fictional/second PR #301: Healthy secondary review%s","html_url":"https://github.com/fictional/second/pull/301","state":"open"}]`,
+		graphql: `{"data":{"repository":{"p301":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`,
+	},
+}
+
+func (s *syntheticBoardAPI) responseFor(repo, route string) string {
+	fix, ok := syntheticRepoFixtures[repo]
+	if !ok {
+		return ""
+	}
 	statusSuffix := ""
-	if pass > 0 {
+	if pass := s.pass.Load(); pass > 0 {
 		statusSuffix = fmt.Sprintf(" (recovered refresh pass %d)", pass)
 	}
-	repo := repoFromRoute(route)
 	switch {
-	case strings.Contains(route, "/issues?state=open"):
-		return fmt.Sprintf(`[{"number":101,"title":"Healthy repo observed issue #101%s","html_url":"https://github.com/%s/issues/101"}]`, statusSuffix, repo)
-	case strings.Contains(route, "/pulls?state=open"):
-		return fmt.Sprintf(`[{"number":204,"title":"PR #204: Healthy source green review%s","html_url":"https://github.com/%s/pull/204","state":"open"}]`, statusSuffix, repo)
-	case strings.HasPrefix(route, "search/issues"):
+	case route == "repos/"+repo+"/issues?state=open&per_page=100&sort=updated&direction=desc":
+		return strings.ReplaceAll(fix.issues, "%s", statusSuffix)
+	case route == "repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100":
+		return strings.ReplaceAll(fix.pulls, "%s", statusSuffix)
+	case isValidMergedPRSearch(repo, route):
 		return `{"total_count":0,"incomplete_results":false,"items":[]}`
-	case strings.HasPrefix(route, "graphql?"):
-		return `{"data":{"repository":{"p204":{"closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`
+	case isValidGraphQLRoute(repo, fix.pr, route):
+		return fix.graphql
 	default:
 		return ""
 	}
+}
+
+func isValidMergedPRSearch(repo, route string) bool {
+	path, rawQuery, ok := strings.Cut(route, "?")
+	if !ok || path != "search/issues" || len(strings.Split(rawQuery, "&")) != 2 {
+		return false
+	}
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil || len(params) != 2 {
+		return false
+	}
+	qVals, perPage := params["q"], params["per_page"]
+	if len(qVals) != 1 || len(perPage) != 1 || perPage[0] != "100" {
+		return false
+	}
+	return isValidMergedPRQuery(repo, qVals[0])
+}
+
+func isValidMergedPRQuery(repo, q string) bool {
+	parts := strings.Split(q, " ")
+	if len(parts) != 4 || parts[0] != "repo:"+repo || parts[1] != "is:pr" || parts[2] != "is:merged" {
+		return false
+	}
+	since, ok := strings.CutPrefix(parts[3], "merged:>=")
+	if !ok || len(since) != len("2006-01-02") {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", since)
+	return err == nil
+}
+
+func isValidGraphQLRoute(repo string, pr int, route string) bool {
+	path, rawQuery, ok := strings.Cut(route, "?")
+	if !ok || path != "graphql" || strings.Contains(rawQuery, "&") {
+		return false
+	}
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil || len(params) != 1 || len(params["query"]) != 1 {
+		return false
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	want := fmt.Sprintf("query {repository(owner:%q,name:%q){p%d:pullRequest(number:%d){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage}}}}}", owner, name, pr, pr)
+	return params["query"][0] == want
 }
