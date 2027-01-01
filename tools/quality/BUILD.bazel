@@ -4,6 +4,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 exports_files([
     "README.md",
+    "bazel_unused_targets_allowlist.txt",
     "check.sh",
     "complexity_initial_baseline.txt",
     "package_coverage_floors.json",
@@ -17,6 +18,7 @@ sh_binary(
     name = "check",
     srcs = ["check.sh"],
     data = [
+        "bazel_unused_targets_allowlist.txt",
         "workflow_policy_baseline.txt",
         "//:.gitleaks.toml",
         "//:_typos.toml",
@@ -99,6 +101,16 @@ sh_test(
         "CHECK": "$(rootpath check.sh)",
         "COMPLEXITY": "$(rootpath //tools/quality/complexity)",
     },
+)
+
+# Planted-violation and allowlist-ratchet regression for check.sh's
+# bazel-unused-targets gate.
+sh_test(
+    name = "bazel_unused_targets_gate_test",
+    size = "small",
+    srcs = ["bazel_unused_targets_gate_test.sh"],
+    data = ["check.sh"],
+    env = {"CHECK": "$(rootpath check.sh)"},
 )
 
 filegroup(

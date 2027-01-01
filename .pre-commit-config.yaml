@@ -99,6 +99,13 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
+      - id: bazel-unused-targets
+        name: bazel-unused-targets (bazel query reachability)
+        entry: tools/hooks/run.sh gate bazel-unused-targets
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
       - id: proto-compat
         name: proto-compat (buf lint, api-linter, buf breaking vs upstream)
         entry: tools/hooks/run.sh proto-compat
