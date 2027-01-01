@@ -31,7 +31,7 @@ def arguments(argv):
     return parser.parse_args(argv)
 
 
-def run(args, token_pipe, *, make_api, load_run, publish):
+def run(args, token_pipe, *, make_api, load_run, publish, verify_current):
     credential = token_pipe.read(8193)
     if not 1 <= len(credential) <= 8192 or any(ch.isspace() for ch in credential):
         raise ValueError("invalid installation credential on the launch pipe")
@@ -40,24 +40,50 @@ def run(args, token_pipe, *, make_api, load_run, publish):
     with tempfile.TemporaryDirectory(prefix="recording-publisher-") as tmp:
         directory = Path(tmp)
         gate_versions = {}
+        required_ids = tuple(args.required_workflow_id)
+        workflow_override = (
+            {"workflow_blob_sha": args.workflow_blob_sha}
+            if args.workflow_blob_sha
+            else {}
+        )
         evidence, created, head, conclusion = load_run(
             api, repo=args.repo, pr_number=args.pr, run_id=args.run, attempt=args.attempt,
             workflow_id=args.workflow_id, artifact_name=args.artifact, evidence_prefix=args.prefix,
             destination=directory, checkout_mode=args.checkout,
-            required_workflow_ids=tuple(args.required_workflow_id), gate_versions=gate_versions,
-            **({"workflow_blob_sha": args.workflow_blob_sha} if args.workflow_blob_sha else {}),
+            required_workflow_ids=required_ids, gate_versions=gate_versions,
+            **workflow_override,
         )
+        expected_gates = dict(gate_versions)
+
+        def freshness_check():
+            verify_current(
+                api, repo=args.repo, pr_number=args.pr, run_id=args.run, attempt=args.attempt,
+                workflow_id=args.workflow_id, checkout_mode=args.checkout,
+                required_workflow_ids=required_ids,
+                expected_head=head, expected_tested=evidence["tested_sha"],
+                expected_conclusion=conclusion, expected_gate_versions=expected_gates,
+                **workflow_override,
+            )
+
         return publish(api, args.repo, args.pr, evidence, directory, app_id=args.app_id,
-                       run_created_at=created, current_head=head, conclusion=conclusion, gate_versions=gate_versions)
+                       run_created_at=created, current_head=head, conclusion=conclusion,
+                       gate_versions=gate_versions, freshness_check=freshness_check)
 
 
 def main(argv):
-    from app_run import GitHubAPI, load_run
+    from app_run import GitHubAPI, load_run, verify_current
     from app_writer import publish
 
     args = arguments(argv)
     try:
-        result = run(args, sys.stdin, make_api=GitHubAPI, load_run=load_run, publish=publish)
+        result = run(
+            args,
+            sys.stdin,
+            make_api=GitHubAPI,
+            load_run=load_run,
+            publish=publish,
+            verify_current=verify_current,
+        )
     except Exception as exc:
         # HTTP errors can contain expiring artifact redirect URLs. Keep logs
         # useful without serializing provider bodies, URLs or untrusted text.
